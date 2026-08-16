@@ -79,6 +79,39 @@ async def test_send_image_file_hits_attachment_endpoint(
 
 
 @pytest.mark.asyncio
+async def test_media_directive_routes_to_native_attachment_without_literal_leak(
+    monkeypatch: pytest.MonkeyPatch, real_file: str
+) -> None:
+    """A ``MEDIA:/absolute/file`` directive must become a Photon attachment."""
+    _patch_safe_path(monkeypatch)
+    adapter = _make_adapter(monkeypatch)
+    calls = _capture_sidecar(adapter)
+
+    media, cleaned = adapter.extract_media(
+        f"Here is the image.\nMEDIA:{real_file}"
+    )
+
+    assert media == [(real_file, False)]
+    assert "MEDIA:" not in cleaned
+    await adapter.send_multiple_images(
+        "current-photon-origin",
+        [(f"file://{real_file}", "")],
+    )
+
+    assert calls == [
+        (
+            "/send-attachment",
+            {
+                "spaceId": "current-photon-origin",
+                "path": real_file,
+                "kind": "attachment",
+                "mimeType": "image/jpeg",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_standalone_send_text_then_attachments(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:

@@ -73,6 +73,98 @@ class TestCleanForDisplay:
         assert "MEDIA:" not in result
 
 
+class TestIncompleteTrailingMediaDirective:
+    """A stream must not expose a MEDIA path before it can be cleaned."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Here is the result:\nMEDIA:/tmp/rendered/chart",
+            "MEDIA:~/artifacts/report",
+            r"MEDIA:C:\work\artifact",
+        ],
+    )
+    def test_recognizes_uncleaned_absolute_trailing_paths(self, text):
+        assert GatewayStreamConsumer._has_incomplete_trailing_media_directive(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "MEDIA:/tmp/rendered/chart.png",
+            "MEDIA:relative/chart",
+            "MEDIA:/tmp/rendered/chart.png\nNext sentence.",
+            "Mention MEDIA: in prose",
+        ],
+    )
+    def test_does_not_hold_completed_or_non_path_text(self, text):
+        assert not GatewayStreamConsumer._has_incomplete_trailing_media_directive(text)
+
+    @pytest.mark.asyncio
+    async def test_stream_holds_partial_path_then_streams_clean_completed_tag(self):
+        adapter = MagicMock()
+        adapter.send = AsyncMock(return_value=SimpleNamespace(
+            success=True, message_id="msg_1",
+        ))
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        consumer = GatewayStreamConsumer(
+            adapter,
+            "chat_123",
+            StreamConsumerConfig(edit_interval=0.001, buffer_threshold=1),
+        )
+
+        task = asyncio.create_task(consumer.run())
+        consumer.on_delta("Here is your image:\n")
+        await asyncio.sleep(0.02)
+        assert adapter.send.await_count == 1
+
+        consumer.on_delta("MEDIA:/tmp/rendered/chart")
+        await asyncio.sleep(0.02)
+        adapter.edit_message.assert_not_awaited()
+
+        consumer.on_delta(".png")
+        consumer.finish()
+        await task
+
+        visible_text = [
+            call.kwargs["content"]
+            for call in (*adapter.send.await_args_list, *adapter.edit_message.await_args_list)
+        ]
+        assert adapter.edit_message.await_count >= 1
+        assert all("MEDIA:" not in text for text in visible_text)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("boundary", ("finish", "segment_break"))
+    async def test_final_and_segment_boundaries_flush_uncleaned_directives(
+        self, boundary
+    ):
+        """Boundary delivery retains the established fallback for incomplete paths."""
+        adapter = MagicMock()
+        adapter.send = AsyncMock(return_value=SimpleNamespace(
+            success=True, message_id="msg_1",
+        ))
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        consumer = GatewayStreamConsumer(
+            adapter,
+            "chat_123",
+            StreamConsumerConfig(edit_interval=0.001, buffer_threshold=1),
+        )
+
+        task = asyncio.create_task(consumer.run())
+        consumer.on_delta("MEDIA:/tmp/unfinished")
+        if boundary == "finish":
+            consumer.finish()
+            await task
+        else:
+            consumer.on_segment_break()
+            await asyncio.sleep(0.02)
+            consumer.finish()
+            await task
+
+        assert adapter.send.await_count == 1
+        assert adapter.send.await_args.kwargs["content"] == "MEDIA:/tmp/unfinished"
+
+
 # ── Integration: _send_or_edit strips MEDIA: ─────────────────────────────
 
 
@@ -1487,4 +1579,3 @@ class TestFlushPendingSync:
 
         consumer.finish()
         await task
-

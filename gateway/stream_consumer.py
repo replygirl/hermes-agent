@@ -19,6 +19,7 @@ import asyncio
 import inspect
 import logging
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -911,6 +912,20 @@ class GatewayStreamConsumer:
                     )
                 ):
                     should_edit = False
+                # Do not put a partial MEDIA path on screen. The generic
+                # cleaner cannot remove it yet because the file extension may
+                # arrive in a later token; non-editable adapters cannot repair
+                # that first visible bubble afterwards.
+                if (
+                    should_edit
+                    and not got_done
+                    and not got_segment_break
+                    and commentary_text is None
+                    and self._has_incomplete_trailing_media_directive(
+                        self._accumulated
+                    )
+                ):
+                    should_edit = False
                 if should_edit and self._accumulated:
                     # Split overflow: if accumulated text exceeds the platform
                     # limit, split into properly sized chunks.
@@ -1261,6 +1276,28 @@ class GatewayStreamConsumer:
         user.
         """
         return _BasePlatformAdapter.strip_media_directives_for_display(text)
+
+    @classmethod
+    def _has_incomplete_trailing_media_directive(cls, text: str) -> bool:
+        """Whether a streamed frame ends inside a ``MEDIA:`` path.
+
+        ``MEDIA_TAG_CLEANUP_RE`` deliberately requires a complete, supported
+        file extension. That is right for a finished response, but a stream
+        can pause after ``MEDIA:/.../artifact`` and before ``.png``. Sending
+        that intermediate frame leaks the literal directive on adapters such
+        as Photon that cannot edit it back out. Hold only this trailing,
+        absolute-path-shaped fragment until more tokens (or ``finish()``)
+        arrive; finished unknown-extension paths retain the normal visible
+        fallback behavior.
+        """
+        if "MEDIA:" not in text:
+            return False
+        trailing = re.search(
+            r"[`\"']?MEDIA:\s*(?:~/|/|[A-Za-z]:[/\\\\])[^\s`\"']*$",
+            text,
+            re.IGNORECASE,
+        )
+        return bool(trailing and not cls._MEDIA_RE.search(trailing.group(0)))
 
     async def _send_new_chunk(
         self,
