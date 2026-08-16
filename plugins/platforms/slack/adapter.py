@@ -4548,7 +4548,10 @@ class SlackAdapter(BasePlatformAdapter):
             f"routing; treat every delivered turn as intentionally routed to "
             f"you."
         )
-        bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
+        team_bot_user_ids = getattr(self, "_team_bot_user_ids", {})
+        bot_uid = team_bot_user_ids.get(
+            team_id, getattr(self, "_bot_user_id", "")
+        )
         if not self._slack_strip_bot_mentions() and bot_uid:
             return (
                 f'{identity} Your own raw Slack mention token is "<@{bot_uid}>" '
@@ -8923,7 +8926,9 @@ class SlackAdapter(BasePlatformAdapter):
 
     def _slack_strip_bot_mentions(self) -> bool:
         """Whether this bot's raw mention token is removed from model text."""
-        configured = self.config.extra.get("strip_bot_mentions")
+        config = getattr(self, "config", None)
+        extra = getattr(config, "extra", {}) or {}
+        configured = extra.get("strip_bot_mentions")
         if configured is not None:
             if isinstance(configured, str):
                 return configured.lower() not in {"false", "0", "no", "off"}
