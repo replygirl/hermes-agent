@@ -47,6 +47,7 @@ import re
 import struct
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from tools.computer_use.backend import (
@@ -77,6 +78,14 @@ def set_approval_callback(cb) -> None:
     _approval_callback = cb
 
 
+def _computer_use_control_error(action: str) -> str:
+    return json.dumps({
+        "error": "cursor control is disabled by the user",
+        "action": action,
+        "hint": "Enable ‘Allow Cursor Control’ in Hermes Menu to resume.",
+    })
+
+
 # Actions that read, not mutate. Always allowed.
 _SAFE_ACTIONS = frozenset({
     "capture", "wait", "list_apps", "list_windows", "cua_browser_state",
@@ -90,6 +99,42 @@ _DESTRUCTIVE_ACTIONS = frozenset({
     "cua_browser_type", "cua_browser_pointer", "cua_browser_dialog",
     "cua_browser_set_input_files", "cua_browser_download",
 })
+
+
+def _computer_use_control_marker_path() -> Path:
+    """Return the profile-shared marker managed by Hermes Menu.
+
+    The explicit override is an internal/test seam. The normal path uses the
+    default Hermes root so disabling control applies to every profile.
+    """
+    override = os.environ.get("HERMES_COMPUTER_USE_CONTROL_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+
+    from hermes_constants import get_default_hermes_root
+
+    return get_default_hermes_root() / "runtime" / "computer-use.disabled"
+
+
+def _computer_use_control_allowed() -> bool:
+    """Return whether the user has left computer-use mutations enabled.
+
+    An unreadable marker path is treated as disabled. This is intentionally a
+    live filesystem check rather than cached state so Hermes Menu changes take
+    effect during an approval prompt or between actions.
+    """
+    try:
+        os.lstat(_computer_use_control_marker_path())
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        logger.warning("computer_use control marker could not be checked: %s", exc)
+        return False
+    except Exception:
+        logger.exception("computer_use control marker could not be resolved")
+        return False
+    return False
+
 
 # Hard-blocked key combinations. Mirrored from #4562 — these are destructive
 # regardless of approval level (e.g. logout kills the session Hermes runs in).
@@ -476,9 +521,10 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
             "code": "bring_to_front_requires_foreground",
         })
 
-    # Approval gate (destructive actions only).
+    # Approval gate (destructive actions only). The marker is checked both
+    # before and after approval so disabling control wins an in-flight prompt.
     if action in _DESTRUCTIVE_ACTIONS:
-        err = _request_approval(action, args, session_id)
+        err = _approve_with_computer_use_control(action, args, session_id)
         if err is not None:
             return err
     # Persistent focus is a separate, visible side effect from the input
@@ -487,7 +533,9 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
     if args.get("bring_to_front") or (
         action == "focus_app" and args.get("raise_window")
     ):
-        err = _request_approval("bring_to_front", args, session_id)
+        err = _approve_with_computer_use_control(
+            "bring_to_front", args, session_id,
+        )
         if err is not None:
             return err
 
@@ -509,6 +557,20 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
+
+
+def _approve_with_computer_use_control(
+    action: str, args: Dict[str, Any], session_id: str,
+) -> Optional[str]:
+    """Run one approval route while honoring the live user control marker."""
+    if not _computer_use_control_allowed():
+        return _computer_use_control_error(action)
+    err = _request_approval(action, args, session_id)
+    if err is not None:
+        return err
+    if not _computer_use_control_allowed():
+        return _computer_use_control_error(action)
+    return None
 
 
 def _request_approval(action: str, args: Dict[str, Any],
