@@ -1906,6 +1906,78 @@ def test_duplicate_detection_distinguishes_different_codex_reasoning(monkeypatch
     items = interim_msgs[0].get("codex_reasoning_items")
     if items:
         assert items[0].get("encrypted_content") == "enc_second"
+    assert not interim_msgs[0].get("_codex_incomplete_interim")
+
+
+def test_codex_incomplete_exhaustion_keeps_retry_scaffolding_out_of_session_db(
+    monkeypatch, tmp_path
+):
+    """Retry-only Codex messages must not survive a real SessionDB reload."""
+    from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
+    from hermes_state import SessionDB
+
+    agent = _build_agent(monkeypatch)
+    session_id = "codex-incomplete-exhaustion"
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session(session_id=session_id, source="test", model="gpt-5-codex")
+
+    agent._session_db = db
+    agent.session_id = session_id
+    agent._session_db_created = True
+    agent._last_flushed_db_idx = 0
+    agent._flushed_db_message_ids = set()
+    agent._flushed_db_message_session_id = session_id
+    agent._save_session_log = lambda _messages: None
+    agent._persist_session = run_agent.AIAgent._persist_session.__get__(agent)
+
+    responses = [
+        _codex_tool_call_response(),
+        _codex_reasoning_only_response(
+            encrypted_content=None, summary_text="Still thinking..."
+        ),
+        _codex_reasoning_only_response(
+            encrypted_content=None, summary_text="Still thinking..."
+        ),
+        _codex_reasoning_only_response(
+            encrypted_content=None, summary_text="Still thinking..."
+        ),
+    ]
+    monkeypatch.setattr(
+        agent, "_interruptible_api_call", lambda _api_kwargs: responses.pop(0)
+    )
+
+    def _fake_execute_tool_calls(assistant_message, messages, effective_task_id, *_args):
+        for call in assistant_message.tool_calls:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": '{"side_effect":"completed"}',
+                }
+            )
+
+    monkeypatch.setattr(agent, "_execute_tool_calls", _fake_execute_tool_calls)
+
+    result = agent.run_conversation("perform the operation")
+
+    assert result["completed"] is False
+    assert result["partial"] is True
+    assert "remained incomplete" in result["error"]
+
+    durable_rows = db.get_messages(session_id)
+    durable_contents = [str(row.get("content") or "") for row in durable_rows]
+    assert any("perform the operation" in content for content in durable_contents)
+    assert any("side_effect" in content for content in durable_contents)
+    assert not any("only internal reasoning" in content for content in durable_contents)
+    assert not any("Still thinking" in content for content in durable_contents)
+
+    assert any(message.get("role") == "tool" for message in result["messages"])
+    assert not any(
+        message.get("content") == _CODEX_INCOMPLETE_NUDGE
+        or message.get("finish_reason") == "incomplete"
+        for message in result["messages"]
+        if isinstance(message, dict)
+    )
 
 
 def test_duplicate_detection_uses_commentary_when_hidden_reasoning_changes(monkeypatch):

@@ -107,7 +107,7 @@ def _make_runner(adapter: CaptureSlackAdapter) -> gateway_run.GatewayRunner:
     return runner
 
 
-def _make_event() -> MessageEvent:
+def _make_event(*, is_bot: bool = False) -> MessageEvent:
     return MessageEvent(
         text="hello",
         source=SessionSource(
@@ -116,13 +116,14 @@ def _make_event() -> MessageEvent:
             chat_type="channel",
             thread_id="171717",
             user_id="U123",
+            is_bot=is_bot,
         ),
         message_id="m-1",
     )
 
 
 @pytest.mark.asyncio
-async def test_incomplete_codex_turn_stays_out_of_slack_transcript(monkeypatch, tmp_path):
+async def test_incomplete_codex_turn_notifies_human_and_stays_out_of_slack_transcript(monkeypatch, tmp_path):
     adapter = CaptureSlackAdapter()
     runner = _make_runner(adapter)
 
@@ -140,7 +141,9 @@ async def test_incomplete_codex_turn_stays_out_of_slack_transcript(monkeypatch, 
     event = _make_event()
     await adapter._process_message_background(event, build_session_key(event.source))
 
-    assert adapter.sent == []
+    assert len(adapter.sent) == 1
+    assert "received your message" in adapter.sent[0]["content"]
+    assert "Please send it again" in adapter.sent[0]["content"]
     assert runner.session_store.update_session.called
 
     transcript_roles = [
@@ -153,3 +156,57 @@ async def test_incomplete_codex_turn_stays_out_of_slack_transcript(monkeypatch, 
         ("start", "m-1"),
         ("complete", "m-1", ProcessingOutcome.SUCCESS),
     ]
+
+
+def test_incomplete_codex_warning_stays_silent_for_bot_sender():
+    response = gateway_run._normalize_empty_agent_response(
+        _make_incomplete_result(),
+        "",
+        history_len=4,
+        suppress_hidden_incomplete=True,
+    )
+
+    assert response == ""
+
+
+def test_incomplete_codex_warning_avoids_unsafe_retry_after_tool_activity():
+    agent_result = _make_incomplete_result()
+    agent_result["messages"].extend(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "call-1", "name": "side_effect"}],
+            },
+            {"role": "tool", "tool_call_id": "call-1", "content": "ok"},
+        ]
+    )
+
+    response = gateway_run._normalize_empty_agent_response(
+        agent_result, "", history_len=4
+    )
+
+    assert "Some tool actions may have run" in response
+    assert "check the current state before retrying" in response
+
+
+@pytest.mark.asyncio
+async def test_incomplete_codex_turn_from_bot_remains_silent(monkeypatch, tmp_path):
+    adapter = CaptureSlackAdapter()
+    runner = _make_runner(adapter)
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "fake"})
+    monkeypatch.setattr(
+        "agent.model_metadata.get_model_context_length",
+        lambda *_args, **_kwargs: 100,
+    )
+    monkeypatch.setenv("SLACK_HOME_CHANNEL", "C123")
+
+    adapter.set_message_handler(runner._handle_message)
+    adapter._keep_typing = lambda *_args, **_kwargs: asyncio.Event().wait()
+
+    event = _make_event(is_bot=True)
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.sent == []

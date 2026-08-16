@@ -868,6 +868,40 @@ _CODEX_INCOMPLETE_NUDGE = (
     "you were planning).]"
 )
 
+# Private markers for Codex/Responses continuation-only messages. These
+# interims can become ordinary transcript context once a continuation succeeds,
+# but neither they nor the synthetic user nudge may reach durable storage while
+# recovery is still in flight.
+_CODEX_INCOMPLETE_INTERIM_FLAG = "_codex_incomplete_interim"
+_CODEX_INCOMPLETE_NUDGE_FLAG = "_codex_incomplete_nudge"
+
+
+def _clean_codex_incomplete_scaffolding(
+    messages: List[Dict],
+    *,
+    exhausted: bool,
+) -> None:
+    """Finalize private Codex continuation state before leaving the turn.
+
+    A completed continuation keeps its incomplete assistant interim as normal
+    context, but drops the private marker and retry nudge. An exhausted
+    continuation drops the interims as well; otherwise the next user turn
+    would replay a failed recovery chain. Tool calls/results are untouched.
+    """
+    cleaned: List[Dict] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            cleaned.append(message)
+            continue
+        if message.get(_CODEX_INCOMPLETE_NUDGE_FLAG):
+            continue
+        if message.get(_CODEX_INCOMPLETE_INTERIM_FLAG):
+            if exhausted:
+                continue
+            message.pop(_CODEX_INCOMPLETE_INTERIM_FLAG, None)
+        cleaned.append(message)
+    messages[:] = cleaned
+
 
 # Re-prompt sent after a Codex/Responses turn ends with an acknowledgment-only
 # reply (no tool calls, no final answer) — named so
@@ -6288,6 +6322,7 @@ def run_conversation(
                 agent._codex_incomplete_retries += 1
 
                 interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
+                interim_msg[_CODEX_INCOMPLETE_INTERIM_FLAG] = True
                 interim_has_content = bool((interim_msg.get("content") or "").strip())
                 interim_has_reasoning = bool(interim_msg.get("reasoning", "").strip()) if isinstance(interim_msg.get("reasoning"), str) else False
                 interim_has_codex_reasoning = bool(interim_msg.get("codex_reasoning_items"))
@@ -6354,6 +6389,7 @@ def run_conversation(
                                     )
                                 else:
                                     last_msg[_key] = interim_msg[_key]
+                        last_msg[_CODEX_INCOMPLETE_INTERIM_FLAG] = True
                     else:
                         messages.append(interim_msg)
                         agent._emit_interim_assistant_message(interim_msg)
@@ -6396,6 +6432,7 @@ def run_conversation(
                             messages.append({
                                 "role": "user",
                                 "content": _CODEX_INCOMPLETE_NUDGE,
+                                _CODEX_INCOMPLETE_NUDGE_FLAG: True,
                             })
                     if not agent.quiet_mode:
                         agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({agent._codex_incomplete_retries}/3)")
@@ -6413,6 +6450,7 @@ def run_conversation(
                     continue
 
                 agent._codex_incomplete_retries = 0
+                _clean_codex_incomplete_scaffolding(messages, exhausted=True)
                 agent._persist_session(messages, conversation_history)
                 return {
                     "final_response": "Codex response remained incomplete after 3 continuation attempts",
@@ -6423,6 +6461,8 @@ def run_conversation(
                     "error": "Codex response remained incomplete after 3 continuation attempts",
                 }
             elif hasattr(agent, "_codex_incomplete_retries"):
+                if agent._codex_incomplete_retries:
+                    _clean_codex_incomplete_scaffolding(messages, exhausted=False)
                 agent._codex_incomplete_retries = 0
             
             # Check for tool calls

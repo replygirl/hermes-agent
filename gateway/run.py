@@ -3555,6 +3555,7 @@ def _normalize_empty_agent_response(
     response: str,
     *,
     history_len: int = 0,
+    suppress_hidden_incomplete: bool = False,
 ) -> str:
     """Normalize empty/None agent responses into user-facing messages.
 
@@ -3632,7 +3633,28 @@ def _normalize_empty_agent_response(
         return response
     if api_calls > 0:
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
-            return ""
+            if suppress_hidden_incomplete:
+                return ""
+            messages = agent_result.get("messages") or []
+            had_tool_activity = any(
+                isinstance(message, dict)
+                and (
+                    message.get("role") == "tool"
+                    or bool(message.get("tool_calls"))
+                )
+                for message in messages
+            )
+            if had_tool_activity:
+                return (
+                    "⚠️ I received your message, but the model could not finish "
+                    "the response after several attempts. Some tool actions may "
+                    "have run; check the current state before retrying."
+                )
+            return (
+                "⚠️ I received your message, but the model could not finish "
+                "the response after several attempts. I did not record any "
+                "completed tool action. Please send it again."
+            )
         if agent_result.get("partial"):
             err = agent_result.get("error", "processing incomplete")
             return f"⚠️ Processing stopped: {str(err)[:200]}. Try again."
@@ -6071,7 +6093,12 @@ class TurnRunner:
 
         if not final_response:
             final_response = _normalize_empty_agent_response(
-                result, final_response or "", history_len=len(agent_history),
+                result,
+                final_response or "",
+                history_len=len(agent_history),
+                suppress_hidden_incomplete=bool(
+                    getattr(ctx.source, "is_bot", False)
+                ),
             )
             final_response = _sanitize_gateway_final_response(ctx.source.platform, final_response)
             if not final_response:
@@ -19097,7 +19124,12 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             # the case where agent did work but returned no text. Fix for #18765.
             if not _intentional_silence:
                 response = _normalize_empty_agent_response(
-                    agent_result, response, history_len=len(history),
+                    agent_result,
+                    response,
+                    history_len=len(history),
+                    suppress_hidden_incomplete=bool(
+                        getattr(source, "is_bot", False)
+                    ),
                 )
                 response = _sanitize_gateway_final_response(source.platform, response)
 

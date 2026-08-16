@@ -153,7 +153,13 @@ def finalize_turn(
         # rather than ``kanban_block`` so this counts toward the dispatcher's
         # consecutive-failure circuit breaker (#29747 gap 2).
         _kanban_task = os.environ.get("HERMES_KANBAN_TASK")
-        if _kanban_task:
+        # In-process helpers inherit the worker environment but do not own its
+        # task claim. Releasing it here would leave the parent worker running
+        # as a concurrent orphan.
+        _kanban_helper_agent = bool(
+            getattr(agent, "_persist_disabled", False)
+        ) or bool(getattr(agent, "_delegate_depth", 0))
+        if _kanban_task and not _kanban_helper_agent:
             try:
                 from hermes_cli import kanban_db as _kb
                 _conn = _kb.connect()

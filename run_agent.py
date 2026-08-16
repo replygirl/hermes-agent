@@ -235,6 +235,11 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_empty_recovery_synthetic",
     "_empty_terminal_sentinel",
     "_thinking_prefill",
+    # Codex/Responses continuation-only messages must remain API-local until
+    # a normal continuation scrubs their flags. This protects every early
+    # persistence exit (interrupts and API errors included).
+    "_codex_incomplete_interim",
+    "_codex_incomplete_nudge",
     # verify-on-stop and pre_verify nudges append a synthetic user nudge to
     # keep the agent going one more turn before it can claim completion.
     # The nudge exists only to drive the verification loop; persisting it
