@@ -2812,6 +2812,45 @@ class TestReactions:
         assert marker not in adapter._empty_response_ack_reactions
 
     @pytest.mark.asyncio
+    async def test_empty_response_ack_failure_restores_visible_warning(self, adapter):
+        from gateway.platforms.base import ProcessingOutcome, SessionSource
+
+        adapter._app.client.reactions_add = AsyncMock(
+            side_effect=RuntimeError("missing reactions:write")
+        )
+        adapter._app.client.reactions_remove = AsyncMock()
+        adapter.send = AsyncMock(
+            return_value=SendResult(success=True, message_id="fallback")
+        )
+        source = SessionSource(
+            platform=Platform.SLACK,
+            chat_id="C123",
+            chat_type="group",
+            user_id="U_USER",
+            scope_id="T_TEAM",
+        )
+        msg_event = MessageEvent(
+            text="hello",
+            message_type=MessageType.TEXT,
+            source=source,
+            message_id="1234567890.000008",
+        )
+        assert adapter.mark_empty_response_ack(
+            msg_event.message_id, "not-a-real-emoji", team_id="T_TEAM"
+        )
+
+        await adapter.on_processing_complete(
+            msg_event, ProcessingOutcome.SUCCESS
+        )
+
+        adapter.send.assert_awaited_once()
+        fallback_call = adapter.send.await_args
+        assert fallback_call is not None
+        assert "model returned no response" in fallback_call.kwargs["content"]
+        assert fallback_call.kwargs["reply_to"] == msg_event.message_id
+        assert fallback_call.kwargs["metadata"] == {"team_id": "T_TEAM"}
+
+    @pytest.mark.asyncio
     async def test_empty_response_ack_does_not_mask_later_failure(self, adapter):
         from gateway.platforms.base import ProcessingOutcome, SessionSource
 
@@ -3372,6 +3411,26 @@ class TestSlashCommands:
         adapter.config.extra["slash_command_prefix"] = "imogenie"
 
         assert adapter._slack_slash_prefix() == "imogenie"
+
+    @pytest.mark.asyncio
+    async def test_native_command_collision_disables_prefix_alias(self, adapter):
+        adapter.config.extra["slash_prefix"] = "model"
+
+        names = adapter._slack_native_slash_names()
+        assert adapter._slack_slash_prefix() == ""
+        assert names.count("model") == 1
+
+        await adapter._handle_slash_command(
+            {
+                "command": "/model",
+                "text": "openai/gpt-5.6-sol",
+                "user_id": "U1",
+                "channel_id": "C1",
+            }
+        )
+
+        msg = adapter.handle_message.call_args.args[0]
+        assert msg.text == "/model openai/gpt-5.6-sol"
 
     @pytest.mark.asyncio
     async def test_prefixed_native_slash(self, adapter):
@@ -4625,6 +4684,30 @@ class TestThreadImageContext:
         assert "Here is the shelf photo" in rendered
         assert "[image: shelf.jpg]" in rendered
         assert "[file: specs.pdf (application/pdf)]" in rendered
+
+    def test_render_message_text_applies_mention_policy_after_block_expansion(
+        self, adapter
+    ):
+        msg = {
+            "text": "top-level text",
+            "blocks": [
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": "<@U_BOT> block detail"},
+                }
+            ],
+        }
+
+        stripped = adapter._render_message_text(
+            msg, bot_uid="U_BOT", strip_bot_mention=True
+        )
+        preserved = adapter._render_message_text(
+            msg, bot_uid="U_BOT", strip_bot_mention=False
+        )
+
+        assert "<@U_BOT>" not in stripped
+        assert "block detail" in stripped
+        assert "<@U_BOT> block detail" in preserved
 
 
     # -- integration: cold-start thread hydrate ----------------------------

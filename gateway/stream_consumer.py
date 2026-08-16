@@ -1279,25 +1279,39 @@ class GatewayStreamConsumer:
 
     @classmethod
     def _has_incomplete_trailing_media_directive(cls, text: str) -> bool:
-        """Whether a streamed frame ends inside a ``MEDIA:`` path.
+        """Whether a streamed frame ends inside a ``MEDIA:`` directive.
 
-        ``MEDIA_TAG_CLEANUP_RE`` deliberately requires a complete, supported
-        file extension. That is right for a finished response, but a stream
-        can pause after ``MEDIA:/.../artifact`` and before ``.png``. Sending
-        that intermediate frame leaks the literal directive on adapters such
-        as Photon that cannot edit it back out. Hold only this trailing,
-        absolute-path-shaped fragment until more tokens (or ``finish()``)
-        arrive; finished unknown-extension paths retain the normal visible
-        fallback behavior.
+        The completed-tag cleaner deliberately waits for a supported extension.
+        Streaming needs one extra guard: token boundaries may split the keyword,
+        quote/backtick wrapper, absolute path, or extension.  Hold a conservative
+        trailing candidate until another token or ``finish()`` resolves it; final
+        unknown-extension/example text still follows the normal visible fallback.
         """
-        if "MEDIA:" not in text:
-            return False
+        # The model may stream M -> MED -> MEDIA:.  Deferring a prose suffix such
+        # as "media" for one frame is harmless; got_done always flushes it.
+        if re.search(
+            r"(?:^|[\s`\"'*_])M(?:E(?:D(?:I(?:A(?::)?)?)?)?)?$",
+            text,
+            re.IGNORECASE,
+        ):
+            return True
+
+        # Accept all quoting forms understood by MEDIA_TAG_CLEANUP_RE, but do
+        # not require the quote or extension to have arrived yet.  Restrict the
+        # candidate to the trailing line so an earlier completed tag cannot hold
+        # unrelated prose that follows it.
         trailing = re.search(
-            r"[`\"']?MEDIA:\s*(?:~/|/|[A-Za-z]:[/\\\\])[^\s`\"']*$",
+            r"[`\"'*_]{0,3}MEDIA:\s*(?:(?:[`\"']?)(?:~/|/|[A-Za-z]:[/\\\\])[^\r\n]*)$",
             text,
             re.IGNORECASE,
         )
-        return bool(trailing and not cls._MEDIA_RE.search(trailing.group(0)))
+        if not trailing:
+            return False
+
+        # A complete supported-extension tag can already be removed safely by
+        # the normal display cleaner.  Everything else remains held only until
+        # the next token or the final frame.
+        return not bool(cls._MEDIA_RE.search(trailing.group(0)))
 
     async def _send_new_chunk(
         self,

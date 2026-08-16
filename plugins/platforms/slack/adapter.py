@@ -1097,14 +1097,30 @@ class SlackAdapter(BasePlatformAdapter):
         self._socket_first_ping_grace_s = 60.0
 
     def _slack_slash_prefix(self) -> str:
-        """Return the optional profile-specific native slash prefix."""
+        """Return a non-colliding optional profile-specific slash prefix."""
         raw = (
             self.config.extra.get("slash_prefix")
             or self.config.extra.get("slash_command_prefix")
             or ""
         )
-        prefix = re.sub(r"[^a-z0-9_-]", "", str(raw).lower()).strip("-_")
-        return prefix[:32]
+        prefix = re.sub(r"[^a-z0-9_-]", "", str(raw).lower()).strip("-_")[:32]
+        if not prefix:
+            return ""
+
+        # A catch-all alias must never shadow a native command such as /model.
+        # Disable the configured aliases as a unit on collision so every
+        # unprefixed command retains its upstream routing contract.
+        from hermes_cli.commands import slack_native_slashes
+
+        native_names = {name for name, _description, _hint in slack_native_slashes()}
+        if prefix in native_names:
+            logger.warning(
+                "[Slack] Ignoring slash_prefix %r because it collides with /%s",
+                prefix,
+                prefix,
+            )
+            return ""
+        return prefix
 
     def _slack_native_slash_names(self) -> List[str]:
         """Return unprefixed commands plus configured profile aliases."""
@@ -4342,7 +4358,29 @@ class SlackAdapter(BasePlatformAdapter):
             return
         await self._remove_reaction(channel_id, ts, "eyes", team_id)
         if outcome == ProcessingOutcome.SUCCESS and ack_emoji:
-            await self._add_reaction(channel_id, ts, ack_emoji, team_id)
+            added = await self._add_reaction(channel_id, ts, ack_emoji, team_id)
+            if not added:
+                # The gateway withheld its normal empty-response warning only
+                # because this acknowledgement was scheduled.  If Slack rejects
+                # the emoji or the app lacks reactions:write, restore a visible
+                # diagnostic instead of silently dropping the completed turn.
+                fallback = await self.send(
+                    chat_id=channel_id,
+                    content=(
+                        "⚠️ The model returned no response after processing tool "
+                        "results. This can happen with some models — try again or "
+                        "switch models."
+                    ),
+                    reply_to=str(ts),
+                    metadata={"team_id": team_id} if team_id else None,
+                )
+                if not fallback.success:
+                    logger.error(
+                        "[Slack] Empty-response reaction and fallback message both "
+                        "failed for %s: %s",
+                        marker,
+                        fallback.error,
+                    )
         elif outcome == ProcessingOutcome.SUCCESS:
             await self._add_reaction(channel_id, ts, "white_check_mark", team_id)
         elif outcome == ProcessingOutcome.FAILURE:
@@ -7802,6 +7840,12 @@ class SlackAdapter(BasePlatformAdapter):
         if extras:
             addendum = "\n".join(extras)
             msg_text = (msg_text + "\n" + addendum).strip() if msg_text else addendum
+
+        # Block Kit and legacy attachments may repeat the top-level mention.
+        # Apply the configured policy to the fully rendered message so those
+        # derived fields cannot reintroduce a token stripped above.
+        if bot_uid and strip_bot_mention:
+            msg_text = msg_text.replace(f"<@{bot_uid}>", "").strip()
 
         return msg_text
 

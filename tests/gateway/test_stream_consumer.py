@@ -82,6 +82,11 @@ class TestIncompleteTrailingMediaDirective:
             "Here is the result:\nMEDIA:/tmp/rendered/chart",
             "MEDIA:~/artifacts/report",
             r"MEDIA:C:\work\artifact",
+            "Result: `MEDIA:/tmp/rendered/chart",
+            'MEDIA:"/tmp/rendered/chart',
+            "Here is the result:\nMED",
+            "Here is the result:\nMEDIA:",
+            "MEDIA:/tmp/rendered/chart.p",
         ],
     )
     def test_recognizes_uncleaned_absolute_trailing_paths(self, text):
@@ -91,6 +96,9 @@ class TestIncompleteTrailingMediaDirective:
         "text",
         [
             "MEDIA:/tmp/rendered/chart.png",
+            "'MEDIA:/tmp/rendered/chart.png'",
+            "`MEDIA:/tmp/rendered/chart.png`",
+            'MEDIA:"/tmp/rendered/chart.png"',
             "MEDIA:relative/chart",
             "MEDIA:/tmp/rendered/chart.png\nNext sentence.",
             "Mention MEDIA: in prose",
