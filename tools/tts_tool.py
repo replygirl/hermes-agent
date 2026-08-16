@@ -1783,15 +1783,20 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: Dict[str, Any]
         output_format = "mp3_44100_128"
 
     ElevenLabs = _import_elevenlabs()
-    VoiceSettings = _import_elevenlabs_voice_settings()
     client = ElevenLabs(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
-    audio_generator = client.text_to_speech.convert(
-        text=text,
-        voice_id=voice_id,
-        model_id=model_id,
-        output_format=output_format,
-        voice_settings=VoiceSettings(speed=speed),
-    )
+    convert_kwargs: Dict[str, Any] = {
+        "text": text,
+        "voice_id": voice_id,
+        "model_id": model_id,
+        "output_format": output_format,
+    }
+    # Omitting VoiceSettings at the SDK default keeps ElevenLabs optional in
+    # minimal installs/tests that mock only the lazy client seam. Import the
+    # settings model only when a non-default speed actually needs it.
+    if speed != 1.0:
+        VoiceSettings = _import_elevenlabs_voice_settings()
+        convert_kwargs["voice_settings"] = VoiceSettings(speed=speed)
+    audio_generator = client.text_to_speech.convert(**convert_kwargs)
 
     # audio_generator yields chunks -- write them all
     with open(output_path, "wb") as f:

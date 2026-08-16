@@ -94,6 +94,31 @@ def test_read_only_actions_remain_available_while_control_is_disabled(
     assert computer_use_tool._backend is not None
 
 
+def test_browser_dialog_inspect_remains_read_only_when_control_is_disabled(
+    tmp_path, monkeypatch
+):
+    _disabled_marker(tmp_path, monkeypatch)
+
+    from tools.computer_use import tool as computer_use_tool
+
+    approvals = []
+    computer_use_tool.set_approval_callback(
+        lambda action, args, summary: approvals.append(action) or "approve_once"
+    )
+    args = {
+        "action": "cua_browser_dialog",
+        "browser_dialog_action": "inspect",
+    }
+    assert computer_use_tool._action_requires_cursor_control(
+        args["action"], args
+    ) is False
+
+    result = json.loads(computer_use_tool.handle_computer_use(args))
+
+    assert result.get("error") != "cursor control is disabled by the user"
+    assert approvals == []
+
+
 def test_marker_check_fails_closed_on_filesystem_error(monkeypatch):
     from tools.computer_use import tool as computer_use_tool
 

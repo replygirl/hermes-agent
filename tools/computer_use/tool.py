@@ -101,6 +101,18 @@ _DESTRUCTIVE_ACTIONS = frozenset({
 })
 
 
+def _action_requires_cursor_control(action: str, args: Dict[str, Any]) -> bool:
+    """Return whether an action can mutate user-visible desktop/browser state."""
+    if action == "cua_browser_dialog":
+        # Browser-dialog inspection reads the current modal only. Every other
+        # operation (including an omitted/unknown discriminator) stays
+        # fail-closed behind approval and the menu-bar kill switch.
+        dialog_action = str(args.get("browser_dialog_action") or "").lower()
+        if dialog_action == "inspect":
+            return False
+    return action in _DESTRUCTIVE_ACTIONS
+
+
 def _computer_use_control_marker_path() -> Path:
     """Return the profile-shared marker managed by Hermes Menu.
 
@@ -519,7 +531,7 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
 
     # Approval gate (destructive actions only). The marker is checked both
     # before and after approval so disabling control wins an in-flight prompt.
-    if action in _DESTRUCTIVE_ACTIONS:
+    if _action_requires_cursor_control(action, args):
         err = _approve_with_computer_use_control(action, args, session_id)
         if err is not None:
             return err
@@ -649,7 +661,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: Dict[str, Any]) ->
     # Re-check at the backend invocation boundary.  This closes the approval /
     # backend-start window; the marker remains a live stop for every future
     # action, while an operation already handed to the OS cannot be recalled.
-    if action in _DESTRUCTIVE_ACTIONS or args.get("bring_to_front") or (
+    if _action_requires_cursor_control(action, args) or args.get("bring_to_front") or (
         action == "focus_app" and args.get("raise_window")
     ):
         if not _computer_use_control_allowed():

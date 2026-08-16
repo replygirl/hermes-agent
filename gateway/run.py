@@ -3707,6 +3707,22 @@ def _is_gateway_hidden_reasoning_incomplete_turn(agent_result: dict) -> bool:
     return not final_response or final_response == error_text
 
 
+def _gateway_internal_error_fallback(
+    agent_result: dict,
+    response: str,
+    *,
+    suppress_hidden_incomplete: bool,
+) -> str:
+    """Surface internal errors unless this bot-origin incomplete turn is hidden."""
+    if response:
+        return response
+    if suppress_hidden_incomplete and _is_gateway_hidden_reasoning_incomplete_turn(
+        agent_result
+    ):
+        return ""
+    return f"⚠️ {agent_result['error']}" if agent_result.get("error") else ""
+
+
 def _maybe_mark_slack_empty_response_ack(
     *,
     source: Any,
@@ -3729,11 +3745,10 @@ def _maybe_mark_slack_empty_response_ack(
         return False
 
     turn_exit_reason = str(agent_result.get("turn_exit_reason") or "")
-    is_empty_terminal = response in {"", "(empty)"} or (
-        turn_exit_reason == "empty_response_exhausted"
-        and not agent_result.get("response_transformed")
-    )
-    if not is_empty_terminal:
+    if (
+        turn_exit_reason != "empty_response_exhausted"
+        or agent_result.get("response_transformed")
+    ):
         return False
 
     extra = getattr(platform_config, "extra", None) or {}
@@ -6148,17 +6163,19 @@ class TurnRunner:
         )
 
         if not final_response:
+            _hide_incomplete_for_bot = bool(getattr(ctx.source, "is_bot", False))
             final_response = _normalize_empty_agent_response(
                 result,
                 final_response or "",
                 history_len=len(agent_history),
-                suppress_hidden_incomplete=bool(
-                    getattr(ctx.source, "is_bot", False)
-                ),
+                suppress_hidden_incomplete=_hide_incomplete_for_bot,
             )
             final_response = _sanitize_gateway_final_response(ctx.source.platform, final_response)
-            if not final_response:
-                final_response = f"⚠️ {result['error']}" if result.get("error") else ""
+            final_response = _gateway_internal_error_fallback(
+                result,
+                final_response,
+                suppress_hidden_incomplete=_hide_incomplete_for_bot,
+            )
             return {
                 "final_response": final_response,
                 "messages": result.get("messages", []),

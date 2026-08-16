@@ -2886,6 +2886,7 @@ class TestReactions:
             ({"api_calls": 1, "partial": True}, ""),
             ({"api_calls": 1, "interrupted": True}, ""),
             ({"api_calls": 0}, ""),
+            ({"api_calls": 1}, ""),
             ({"api_calls": 1}, "visible answer"),
             ({"api_calls": 1}, "NO_REPLY"),
             (

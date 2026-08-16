@@ -103,6 +103,14 @@ class TestElevenlabsTtsSpeed:
             _generate_elevenlabs("Hello", str(tmp_path / "out.mp3"), tts_config)
         return mock_client.text_to_speech.convert, voice_settings_cls
 
+    def test_default_speed_avoids_optional_voice_settings_import(
+        self, tmp_path, monkeypatch
+    ):
+        convert, voice_settings_cls = self._run({}, tmp_path, monkeypatch)
+
+        voice_settings_cls.assert_not_called()
+        assert "voice_settings" not in convert.call_args.kwargs
+
     def test_provider_speed_overrides_global(self, tmp_path, monkeypatch):
         convert, voice_settings_cls = self._run(
             {"speed": 1.1, "elevenlabs": {"speed": 0.8}}, tmp_path, monkeypatch

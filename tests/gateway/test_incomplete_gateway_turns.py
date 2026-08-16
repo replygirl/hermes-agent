@@ -169,6 +169,21 @@ def test_incomplete_codex_warning_stays_silent_for_bot_sender():
     assert response == ""
 
 
+def test_bot_incomplete_turn_does_not_restore_internal_error_fallback():
+    result = _make_incomplete_result()
+
+    assert gateway_run._gateway_internal_error_fallback(
+        result,
+        "",
+        suppress_hidden_incomplete=True,
+    ) == ""
+    assert "remained incomplete after" in gateway_run._gateway_internal_error_fallback(
+        result,
+        "",
+        suppress_hidden_incomplete=False,
+    )
+
+
 def test_incomplete_codex_warning_avoids_unsafe_retry_after_tool_activity():
     agent_result = _make_incomplete_result()
     agent_result["messages"].extend(
