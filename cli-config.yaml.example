@@ -1062,8 +1062,8 @@ platform_toolsets:
 #           - my_plugin_command
 #   slack:
 #     extra:
-#       # Optional per-profile namespace for native Slack commands. With
-#       # "imogenie", accept /imogenie and /imogenie-help alongside /help.
+#       # Optional per-profile catch-all namespace. With "imogenie", accept
+#       # `/imogenie help` while native commands such as /help remain unchanged.
 #       slash_prefix: ""
 #       # Render live tool calls as Slack-native plan/task cards. This explicit
 #       # opt-in works even though Slack text tool_progress defaults to off.

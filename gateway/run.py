@@ -3727,7 +3727,8 @@ def _maybe_mark_slack_empty_response_ack(
     *,
     source: Any,
     adapter: Any,
-    event: MessageEvent,
+    event: Optional[MessageEvent] = None,
+    message_id: Optional[str] = None,
     agent_result: dict,
     response: str,
     platform_config: Optional[PlatformConfig],
@@ -3760,7 +3761,7 @@ def _maybe_mark_slack_empty_response_ack(
         return False
 
     mark_ack = getattr(adapter, "mark_empty_response_ack", None)
-    message_id = _reply_anchor_for_event(event)
+    message_id = message_id or (_reply_anchor_for_event(event) if event else None)
     if not callable(mark_ack) or not message_id:
         return False
     reaction = (
@@ -27632,6 +27633,8 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                     _delivery_result = response if isinstance(response, dict) else (result or {})
                     _previewed = bool(_delivery_result.get("response_previewed"))
                     first_response = _delivery_result.get("final_response", "")
+                    if _is_gateway_hidden_reasoning_incomplete_turn(_delivery_result):
+                        first_response = ""
                     _already_streamed = _stream_confirmed_final_delivery(
                         _sc,
                         first_response,
@@ -27647,9 +27650,33 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                         )
                     except Exception:
                         _intentional_silence = False
-                    if _intentional_silence:
+                    _queued_empty_ack = False
+                    if not _intentional_silence:
+                        _queued_empty_ack = _maybe_mark_slack_empty_response_ack(
+                            source=source,
+                            adapter=adapter,
+                            message_id=event_message_id,
+                            agent_result=_delivery_result,
+                            response=first_response,
+                            platform_config=getattr(adapter, "config", None),
+                        )
+                        if _queued_empty_ack:
+                            first_response = ""
+                        else:
+                            first_response = _normalize_empty_agent_response(
+                                _delivery_result,
+                                first_response,
+                                history_len=len(history),
+                                suppress_hidden_incomplete=bool(
+                                    getattr(source, "is_bot", False)
+                                ),
+                            )
+                            first_response = _sanitize_gateway_final_response(
+                                source.platform, first_response
+                            )
+                    if _intentional_silence or _queued_empty_ack:
                         logger.info(
-                            "Queued follow-up for session %s: suppressing intentional silence marker before continuing.",
+                            "Queued follow-up for session %s: suppressing non-message acknowledgement before continuing.",
                             session_key or "?",
                         )
                     elif first_response:

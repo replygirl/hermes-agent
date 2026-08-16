@@ -2853,6 +2853,7 @@ class TestReactions:
             chat_type="group",
             user_id="U_USER",
             scope_id="T_TEAM",
+            thread_id="1234567890.000001",
         )
         msg_event = MessageEvent(
             text="hello",
@@ -2872,8 +2873,11 @@ class TestReactions:
         fallback_call = adapter.send.await_args
         assert fallback_call is not None
         assert "model returned no response" in fallback_call.kwargs["content"]
-        assert fallback_call.kwargs["reply_to"] == msg_event.message_id
-        assert fallback_call.kwargs["metadata"] == {"team_id": "T_TEAM"}
+        assert fallback_call.kwargs["reply_to"] == source.thread_id
+        assert fallback_call.kwargs["metadata"] == {
+            "team_id": "T_TEAM",
+            "thread_id": source.thread_id,
+        }
 
     @pytest.mark.asyncio
     async def test_empty_response_ack_does_not_mask_later_failure(self, adapter):
@@ -3466,13 +3470,16 @@ class TestSlashCommands:
         msg = adapter.handle_message.call_args.args[0]
         assert msg.text == "/model openai/gpt-5.6-sol"
 
-    def test_slack_reserved_command_collision_disables_prefix(self, adapter):
-        adapter.config.extra["slash_prefix"] = "status"
+    @pytest.mark.parametrize("reserved", ["status", "shrug", "pro"])
+    def test_slack_reserved_command_collision_disables_prefix(
+        self, adapter, reserved
+    ):
+        adapter.config.extra["slash_prefix"] = reserved
 
         names = adapter._slack_native_slash_names()
 
         assert adapter._slack_slash_prefix() == ""
-        assert names.count("status") == 0
+        assert names.count(reserved) == 0
 
     @pytest.mark.asyncio
     async def test_prefixed_catch_all_slash(self, adapter):

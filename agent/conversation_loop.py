@@ -880,6 +880,7 @@ def _clean_codex_incomplete_scaffolding(
     messages: List[Dict],
     *,
     exhausted: bool,
+    agent: Any = None,
 ) -> None:
     """Finalize private Codex continuation state before leaving the turn.
 
@@ -889,6 +890,7 @@ def _clean_codex_incomplete_scaffolding(
     would replay a failed recovery chain. Tool calls/results are untouched.
     """
     cleaned: List[Dict] = []
+    promoted_interim = False
     for message in messages:
         if not isinstance(message, dict):
             cleaned.append(message)
@@ -899,8 +901,14 @@ def _clean_codex_incomplete_scaffolding(
             if exhausted:
                 continue
             message.pop(_CODEX_INCOMPLETE_INTERIM_FLAG, None)
+            promoted_interim = True
         cleaned.append(message)
     messages[:] = cleaned
+    if promoted_interim and agent is not None:
+        # A mid-turn DB flush can identity-skip this same dict while it is
+        # marked ephemeral. Promotion changes its persistence eligibility in
+        # place, so invalidate the bounded scan snapshot before the final flush.
+        agent._db_flush_scan_prefix = None
 
 
 # Re-prompt sent after a Codex/Responses turn ends with an acknowledgment-only
@@ -6450,7 +6458,9 @@ def run_conversation(
                     continue
 
                 agent._codex_incomplete_retries = 0
-                _clean_codex_incomplete_scaffolding(messages, exhausted=True)
+                _clean_codex_incomplete_scaffolding(
+                    messages, exhausted=True, agent=agent
+                )
                 agent._persist_session(messages, conversation_history)
                 return {
                     "final_response": "Codex response remained incomplete after 3 continuation attempts",
@@ -6462,7 +6472,9 @@ def run_conversation(
                 }
             elif hasattr(agent, "_codex_incomplete_retries"):
                 if agent._codex_incomplete_retries:
-                    _clean_codex_incomplete_scaffolding(messages, exhausted=False)
+                    _clean_codex_incomplete_scaffolding(
+                        messages, exhausted=False, agent=agent
+                    )
                 agent._codex_incomplete_retries = 0
             
             # Check for tool calls

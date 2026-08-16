@@ -1889,6 +1889,7 @@ def test_duplicate_detection_distinguishes_different_codex_reasoning(monkeypatch
         _codex_message_response("Final answer after thinking."),
     ]
     monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
+    agent._db_flush_scan_prefix = [{"role": "assistant"}]
 
     result = agent.run_conversation("think very hard")
 
@@ -1907,6 +1908,7 @@ def test_duplicate_detection_distinguishes_different_codex_reasoning(monkeypatch
     if items:
         assert items[0].get("encrypted_content") == "enc_second"
     assert not interim_msgs[0].get("_codex_incomplete_interim")
+    assert agent._db_flush_scan_prefix is None
 
 
 def test_codex_incomplete_exhaustion_keeps_retry_scaffolding_out_of_session_db(

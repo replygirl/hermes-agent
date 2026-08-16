@@ -4344,6 +4344,10 @@ class SlackAdapter(BasePlatformAdapter):
                 # because this acknowledgement was scheduled.  If Slack rejects
                 # the emoji or the app lacks reactions:write, restore a visible
                 # diagnostic instead of silently dropping the completed turn.
+                thread_root = str(getattr(event.source, "thread_id", "") or ts)
+                fallback_metadata = {"thread_id": thread_root}
+                if team_id:
+                    fallback_metadata["team_id"] = team_id
                 fallback = await self.send(
                     chat_id=channel_id,
                     content=(
@@ -4351,8 +4355,8 @@ class SlackAdapter(BasePlatformAdapter):
                         "results. This can happen with some models — try again or "
                         "switch models."
                     ),
-                    reply_to=str(ts),
-                    metadata={"team_id": team_id} if team_id else None,
+                    reply_to=thread_root,
+                    metadata=fallback_metadata,
                 )
                 if not fallback.success:
                     logger.error(
@@ -9560,13 +9564,17 @@ def interactive_setup() -> None:
         """Generate the Slack manifest, write it under HERMES_HOME, and print
         paste-into-Slack instructions. Failures are non-fatal."""
         try:
-            from hermes_cli.slack_cli import _build_full_manifest
+            from hermes_cli.slack_cli import (
+                _build_full_manifest,
+                _configured_slack_slash_prefix,
+            )
             from hermes_constants import get_hermes_home
             import json as _json
 
             manifest = _build_full_manifest(
                 bot_name="Hermes",
                 bot_description="Your Hermes agent on Slack",
+                slash_prefix=_configured_slack_slash_prefix(),
             )
             target = Path(get_hermes_home()) / "slack-manifest.json"
             target.parent.mkdir(parents=True, exist_ok=True)

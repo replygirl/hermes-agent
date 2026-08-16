@@ -251,7 +251,9 @@ def _cua_permission_mode(session_id: str) -> str:
     return "standard"
 
 
-def _get_backend(session_id: str = "") -> ComputerUseBackend:
+def _get_backend(
+    session_id: str = "", *, require_cursor_control: bool = False
+) -> ComputerUseBackend:
     global _backend
     sid = str(session_id or "")
     while True:
@@ -294,10 +296,23 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
                     raise RuntimeError(
                         f"Unknown HERMES_COMPUTER_USE_BACKEND={backend_name!r}"
                     )
+                # Re-check at the backend-start boundary. Approval can finish
+                # before the operator drops the global control marker; a
+                # mutating action must not start an unrestricted driver after
+                # that point.
+                if require_cursor_control and not _computer_use_control_allowed():
+                    raise RuntimeError("computer_use disabled by live operator control")
                 # Starting under the cache lock preserves the existing
                 # one-backend-per-session invariant. A concurrent mode toggle
                 # releases this backend before returning to its caller.
                 backend.start()
+                if require_cursor_control and not _computer_use_control_allowed():
+                    try:
+                        backend.stop()
+                    finally:
+                        raise RuntimeError(
+                            "computer_use disabled by live operator control"
+                        )
                 _backends[sid] = backend
                 _backend_call_locks[sid] = threading.RLock()
                 _backend_permission_modes[sid] = permission_mode
@@ -549,7 +564,10 @@ def handle_computer_use(args: Dict[str, Any], **kwargs) -> Any:
 
     # Dispatch to backend.
     try:
-        backend = _get_backend(session_id=session_id)
+        backend = _get_backend(
+            session_id=session_id,
+            require_cursor_control=_action_requires_cursor_control(action, args),
+        )
     except Exception as e:
         return json.dumps({
             "error": f"computer_use backend unavailable: {e}",

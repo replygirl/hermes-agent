@@ -177,7 +177,9 @@ class TestSlackFullManifest:
         assert "/hermes" not in commands
         assert "/help" in commands
 
-    @pytest.mark.parametrize("reserved", ["status", "remind", "join", "model"])
+    @pytest.mark.parametrize(
+        "reserved", ["status", "remind", "join", "shrug", "pro", "model"]
+    )
     def test_reserved_or_native_prefix_is_rejected(self, reserved):
         assert normalize_slack_slash_prefix(reserved) == ""
 

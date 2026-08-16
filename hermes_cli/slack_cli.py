@@ -35,7 +35,7 @@ SLACK_RESERVED_SLASH_COMMANDS = frozenset(
         "apps", "archive", "away", "call", "collapse", "dnd", "expand",
         "feed", "feedback", "invite", "join", "keys", "leave", "me",
         "msg", "mute", "open", "prefs", "remind", "remove", "rename",
-        "search", "share", "shortcuts", "status", "topic", "who",
+        "pro", "search", "share", "shortcuts", "shrug", "status", "topic", "who",
     }
 )
 
