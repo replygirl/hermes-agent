@@ -1324,6 +1324,43 @@ export const api = {
     ),
 };
 
+/**
+ * Stable, authenticated dashboard API surface for DevTools and automation.
+ *
+ * Keep these references pointed at the module's existing helpers so console
+ * callers use the same auth and profile-scoping paths as the dashboard UI.
+ */
+export const hermesDashboardConsole = {
+  api,
+  fetchJSON,
+  authedFetch,
+  buildWsUrl,
+  buildWsAuthParam,
+  getWsTicket,
+  getManagementProfile,
+  setManagementProfile,
+  basePath: HERMES_BASE_PATH,
+};
+
+declare global {
+  interface Window {
+    /** Authenticated dashboard API handle for DevTools and automation. */
+    hermes?: {
+      api: typeof api;
+      dashboard: typeof hermesDashboardConsole;
+      [key: string]: unknown;
+    };
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.hermes = {
+    ...(window.hermes ?? {}),
+    api,
+    dashboard: hermesDashboardConsole,
+  };
+}
+
 /** Identity payload returned by ``GET /api/auth/me`` (Phase 7).
  *
  * Returned by the dashboard's gated middleware when a valid session cookie
