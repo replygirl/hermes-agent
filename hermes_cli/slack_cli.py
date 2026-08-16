@@ -19,12 +19,68 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 
 SLACK_LONG_DESCRIPTION_MIN_CHARACTERS = 175
 SLACK_LONG_DESCRIPTION_MAX_CHARACTERS = 4000
+
+# Slack owns these slash names and will reject an app manifest that claims one.
+# Keep this list conservative; native Hermes command collisions are checked
+# dynamically against COMMAND_REGISTRY below.
+SLACK_RESERVED_SLASH_COMMANDS = frozenset(
+    {
+        "apps", "archive", "away", "call", "collapse", "dnd", "expand",
+        "feed", "feedback", "invite", "join", "keys", "leave", "me",
+        "msg", "mute", "open", "prefs", "remind", "remove", "rename",
+        "search", "share", "shortcuts", "status", "topic", "who",
+    }
+)
+
+
+def normalize_slack_slash_prefix(raw: object) -> str:
+    """Return a Slack-safe profile catch-all name, or empty on collision."""
+    prefix = re.sub(r"[^a-z0-9_-]", "", str(raw or "").lower()).strip("-_")[:32]
+    if not prefix:
+        return ""
+
+    from hermes_cli.commands import slack_native_slashes
+
+    native_names = {name for name, _description, _hint in slack_native_slashes()}
+    if prefix in native_names or prefix in SLACK_RESERVED_SLASH_COMMANDS:
+        return ""
+    return prefix
+
+
+def _apply_slash_prefix(slashes: list[dict], raw_prefix: object) -> list[dict]:
+    """Replace legacy /hermes with one profile catch-all without exceeding 50."""
+    prefix = normalize_slack_slash_prefix(raw_prefix)
+    if not prefix:
+        return [dict(item) for item in slashes]
+
+    result = [dict(item) for item in slashes]
+    for command in result:
+        if command.get("command") == "/hermes":
+            command["command"] = f"/{prefix}"
+            command["description"] = f"Ask {prefix} or run a Hermes subcommand"
+            return result
+    raise ValueError("Slack manifest has no /hermes slot for profile slash prefix")
+
+
+def _configured_slack_slash_prefix() -> str:
+    """Load the active profile's configured Slack catch-all name."""
+    try:
+        from hermes_cli.config import load_config
+
+        config = load_config()
+        slack = ((config.get("platforms") or {}).get("slack") or {})
+        extra = slack.get("extra") or {}
+        raw = extra.get("slash_prefix") or extra.get("slash_command_prefix") or ""
+        return normalize_slack_slash_prefix(raw)
+    except Exception:
+        return ""
 
 
 def _build_full_manifest(
@@ -33,6 +89,7 @@ def _build_full_manifest(
     include_assistant: bool = True,
     messaging_experience: str | None = None,
     long_description: str | None = None,
+    slash_prefix: object = "",
 ) -> dict:
     """Build a full Slack manifest merging display info + our slash list.
 
@@ -61,7 +118,9 @@ def _build_full_manifest(
         )
 
     partial = slack_app_manifest()
-    slashes = partial["features"]["slash_commands"]
+    slashes = _apply_slash_prefix(
+        partial["features"]["slash_commands"], slash_prefix
+    )
 
     features = {
         "app_home": {
@@ -239,16 +298,20 @@ def slack_manifest_command(args) -> int:
     else:
         messaging_experience = "assistant"
 
+    slash_prefix = _configured_slack_slash_prefix()
     if getattr(args, "slashes_only", False):
         from hermes_cli.commands import slack_app_manifest
 
-        manifest = slack_app_manifest()["features"]["slash_commands"]
+        manifest = _apply_slash_prefix(
+            slack_app_manifest()["features"]["slash_commands"], slash_prefix
+        )
     else:
         manifest = _build_full_manifest(
             name,
             description,
             messaging_experience=messaging_experience,
             long_description=long_description,
+            slash_prefix=slash_prefix,
         )
 
     payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"

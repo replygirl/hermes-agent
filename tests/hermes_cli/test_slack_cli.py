@@ -8,7 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.slack_cli import _build_full_manifest, slack_manifest_command
+from hermes_cli.slack_cli import (
+    _build_full_manifest,
+    normalize_slack_slash_prefix,
+    slack_manifest_command,
+)
 from hermes_cli.subcommands.slack import build_slack_parser
 
 
@@ -157,4 +161,23 @@ class TestSlackFullManifest:
 
         bot_scopes = manifest["oauth_config"]["scopes"]["bot"]
         assert "reactions:write" in bot_scopes
+
+    def test_profile_prefix_reuses_legacy_slot_within_slack_limit(self):
+        manifest = _build_full_manifest(
+            "Imogenie",
+            "Hermes profile on Slack",
+            slash_prefix="imogenie",
+        )
+
+        commands = [
+            item["command"] for item in manifest["features"]["slash_commands"]
+        ]
+        assert len(commands) == 50
+        assert "/imogenie" in commands
+        assert "/hermes" not in commands
+        assert "/help" in commands
+
+    @pytest.mark.parametrize("reserved", ["status", "remind", "join", "model"])
+    def test_reserved_or_native_prefix_is_rejected(self, reserved):
+        assert normalize_slack_slash_prefix(reserved) == ""
 

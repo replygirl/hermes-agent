@@ -3736,7 +3736,8 @@ def _maybe_mark_slack_empty_response_ack(
     if _gateway_platform_value(getattr(source, "platform", None)) != "slack":
         return False
     if (
-        agent_result.get("failed")
+        agent_result.get("completed") is False
+        or agent_result.get("failed")
         or agent_result.get("partial")
         or agent_result.get("interrupted")
     ):

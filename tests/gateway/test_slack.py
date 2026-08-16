@@ -2885,6 +2885,14 @@ class TestReactions:
             ({"api_calls": 1, "failed": True}, ""),
             ({"api_calls": 1, "partial": True}, ""),
             ({"api_calls": 1, "interrupted": True}, ""),
+            (
+                {
+                    "api_calls": 1,
+                    "completed": False,
+                    "turn_exit_reason": "empty_response_exhausted",
+                },
+                "",
+            ),
             ({"api_calls": 0}, ""),
             ({"api_calls": 1}, ""),
             ({"api_calls": 1}, "visible answer"),
@@ -3398,7 +3406,7 @@ class TestSlashCommands:
         msg = adapter.handle_message.call_args[0][0]
         assert msg.text == "/resume my session"
 
-    def test_prefix_extends_native_slashes_without_replacing_defaults(self, adapter):
+    def test_prefix_adds_one_profile_catch_all_without_replacing_defaults(self, adapter):
         adapter.config.extra["slash_prefix"] = "Imo Genie!"
 
         names = adapter._slack_native_slash_names()
@@ -3406,7 +3414,7 @@ class TestSlashCommands:
         assert adapter._slack_slash_prefix() == "imogenie"
         assert "help" in names
         assert "imogenie" in names
-        assert "imogenie-help" in names
+        assert "imogenie-help" not in names
 
     def test_legacy_prefix_config_alias_is_preserved(self, adapter):
         adapter.config.extra["slash_command_prefix"] = "imogenie"
@@ -3433,20 +3441,13 @@ class TestSlashCommands:
         msg = adapter.handle_message.call_args.args[0]
         assert msg.text == "/model openai/gpt-5.6-sol"
 
-    @pytest.mark.asyncio
-    async def test_prefixed_native_slash(self, adapter):
-        adapter.config.extra["slash_prefix"] = "imogenie"
-        command = {
-            "command": "/imogenie-btw",
-            "text": "fix the failing test",
-            "user_id": "U1",
-            "channel_id": "C1",
-        }
+    def test_slack_reserved_command_collision_disables_prefix(self, adapter):
+        adapter.config.extra["slash_prefix"] = "status"
 
-        await adapter._handle_slash_command(command)
+        names = adapter._slack_native_slash_names()
 
-        msg = adapter.handle_message.call_args.args[0]
-        assert msg.text == "/btw fix the failing test"
+        assert adapter._slack_slash_prefix() == ""
+        assert names.count("status") == 0
 
     @pytest.mark.asyncio
     async def test_prefixed_catch_all_slash(self, adapter):

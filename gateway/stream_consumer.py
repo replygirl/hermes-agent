@@ -1296,22 +1296,47 @@ class GatewayStreamConsumer:
         ):
             return True
 
-        # Accept all quoting forms understood by MEDIA_TAG_CLEANUP_RE, but do
-        # not require the quote or extension to have arrived yet.  Restrict the
-        # candidate to the trailing line so an earlier completed tag cannot hold
-        # unrelated prose that follows it.
-        trailing = re.search(
-            r"[`\"'*_]{0,3}MEDIA:\s*(?:(?:[`\"']?)(?:~/|/|[A-Za-z]:[/\\\\])[^\r\n]*)$",
-            text,
+        # Work from the final directive only.  An earlier completed tag must not
+        # make a later glued/same-line partial tag look resolved.
+        media_matches = list(re.finditer(r"MEDIA:", text, re.IGNORECASE))
+        if not media_matches:
+            return False
+        media_start = media_matches[-1].start()
+        line_start = max(text.rfind("\n", 0, media_start), text.rfind("\r", 0, media_start)) + 1
+        candidate_start = media_start
+        while (
+            candidate_start > line_start
+            and media_start - candidate_start < 3
+            and text[candidate_start - 1] in "`\"'*_"
+        ):
+            candidate_start -= 1
+        candidate = text[candidate_start:]
+        if "\n" in candidate or "\r" in candidate:
+            return False
+        if not re.match(
+            r"[`\"'*_]{0,3}MEDIA:\s*[`\"']?(?:~/|/|[A-Za-z]:[/\\\\])",
+            candidate,
             re.IGNORECASE,
-        )
-        if not trailing:
+        ):
             return False
 
+        # An opening quote/backtick can arrive before its closer.  Even if an
+        # intermediate filename component already ends in .png/.mp3/etc., the
+        # frame is unresolved until the wrapper closes.
+        stripped_candidate = candidate.rstrip()
+        leading_wrapper = candidate[: media_start - candidate_start]
+        if leading_wrapper and leading_wrapper[-1] in "`\"'":
+            wrapper = leading_wrapper[-1]
+            if not stripped_candidate.endswith(wrapper):
+                return True
+        path_tail = candidate[candidate.upper().find("MEDIA:") + len("MEDIA:") :].lstrip()
+        if path_tail[:1] in "`\"'" and not stripped_candidate.endswith(path_tail[0]):
+            return True
+
         # A complete supported-extension tag can already be removed safely by
-        # the normal display cleaner.  Everything else remains held only until
+        # the normal display cleaner. Everything else remains held only until
         # the next token or the final frame.
-        return not bool(cls._MEDIA_RE.search(trailing.group(0)))
+        return cls._MEDIA_RE.match(candidate) is None
 
     async def _send_new_chunk(
         self,

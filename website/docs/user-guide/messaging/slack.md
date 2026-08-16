@@ -318,10 +318,12 @@ platforms:
       slash_prefix: imogenie
 ```
 
-The adapter then accepts `/imogenie help` as the catch-all form and
-`/imogenie-help` as an alias for `/help`, while existing unprefixed commands
-continue to work. Add the prefixed command names to that Slack app's manifest;
-Slack only forwards slash commands declared for the app.
+The adapter then accepts `/imogenie help` as the profile catch-all while existing
+unprefixed native commands continue to work. `hermes slack manifest` keeps
+Slack's 50-command limit by replacing the legacy `/hermes` manifest slot with
+the configured catch-all; the runtime still accepts `/hermes` for older
+manifests. Prefixes that collide with a Hermes native command or a Slack-reserved
+command are ignored.
 
 ### Using commands inside threads (the `!cmd` prefix)
 

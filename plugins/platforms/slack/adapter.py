@@ -1103,46 +1103,26 @@ class SlackAdapter(BasePlatformAdapter):
             or self.config.extra.get("slash_command_prefix")
             or ""
         )
-        prefix = re.sub(r"[^a-z0-9_-]", "", str(raw).lower()).strip("-_")[:32]
-        if not prefix:
-            return ""
+        from hermes_cli.slack_cli import normalize_slack_slash_prefix
 
-        # A catch-all alias must never shadow a native command such as /model.
-        # Disable the configured aliases as a unit on collision so every
-        # unprefixed command retains its upstream routing contract.
-        from hermes_cli.commands import slack_native_slashes
-
-        native_names = {name for name, _description, _hint in slack_native_slashes()}
-        if prefix in native_names:
+        prefix = normalize_slack_slash_prefix(raw)
+        if raw and not prefix:
             logger.warning(
-                "[Slack] Ignoring slash_prefix %r because it collides with /%s",
-                prefix,
-                prefix,
+                "[Slack] Ignoring slash_prefix %r because Slack or Hermes "
+                "already owns that command name",
+                raw,
             )
-            return ""
         return prefix
 
     def _slack_native_slash_names(self) -> List[str]:
-        """Return unprefixed commands plus configured profile aliases."""
+        """Return native commands plus one configured profile catch-all."""
         from hermes_cli.commands import slack_native_slashes
 
         names = [name for name, _description, _hint in slack_native_slashes()]
         prefix = self._slack_slash_prefix()
-        if not prefix:
-            return names
-
-        prefixed = [prefix]
-        for name in names:
-            if name == "hermes":
-                continue
-            candidate = f"{prefix}-{name}"
-            if (
-                len(candidate) <= 32
-                and candidate not in names
-                and candidate not in prefixed
-            ):
-                prefixed.append(candidate)
-        return names + prefixed
+        if prefix and prefix not in names:
+            names.append(prefix)
+        return names
 
     async def _close_workspace_clients(self) -> None:
         """Close any Slack SDK clients that may own aiohttp sessions."""
@@ -8332,13 +8312,9 @@ class SlackAdapter(BasePlatformAdapter):
         team_id = command.get("team_id", "")
 
         prefix = self._slack_slash_prefix()
-        if prefix:
-            if slash_name == prefix:
-                # Profile catch-all, e.g. /imogenie help.
-                slash_name = "hermes"
-            elif slash_name.startswith(f"{prefix}-"):
-                # Profile-native alias, e.g. /imogenie-help.
-                slash_name = slash_name[len(prefix) + 1 :]
+        if prefix and slash_name == prefix:
+            # Profile catch-all, e.g. /imogenie help.
+            slash_name = "hermes"
 
         # Track which workspace owns this channel
         if team_id and channel_id:
