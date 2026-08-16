@@ -587,6 +587,33 @@ def _export_dump_excluding_session_vars(
     )
 
 
+def _zsh_export_dump_excluding_session_vars(
+    tmp_path: str,
+    excluded_names: Iterable[str] = (),
+) -> str:
+    """Return zsh code that dumps exports without runtime session state.
+
+    As in the bash path, unset values before dumping instead of filtering the
+    output: zsh's quoted multi-line values make line filtering unsafe.
+    """
+    safe_names = {
+        name for name in excluded_names if isinstance(name, str) and name
+    }
+    extra_unset = " ".join(shlex.quote(name) for name in sorted(safe_names))
+    if extra_unset:
+        extra_unset = f" {extra_unset}"
+    return (
+        "{ ( "
+        "unset ${(k)parameters[(I)HERMES_SESSION_*]} "
+        "${(k)parameters[(I)HERMES_CRON_AUTO_DELIVER_*]} "
+        "HERMES_CRON_SESSION AI_AGENT HERMES_AGENT HERMES_UI_SESSION_ID"
+        f"{extra_unset} 2>/dev/null; "
+        "typeset -px; "
+        ") || true; } "
+        f"> {tmp_path}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # BaseEnvironment
 # ---------------------------------------------------------------------------
@@ -605,6 +632,10 @@ class BaseEnvironment(ABC):
 
     # Snapshot creation timeout (override for slow cold-starts).
     _snapshot_timeout: int = 30
+
+    # LocalEnvironment sets this before init_session when terminal.shell=zsh.
+    # Remote environments retain the bash-compatible snapshot behavior.
+    _shell_flavor: str = "bash"
 
     # Local and Docker override this because they resolve allowlisted values
     # through the active profile scope. Other backends keep their existing
@@ -699,6 +730,37 @@ class BaseEnvironment(ABC):
             )
         return tuple(sorted(self._snapshot_passthrough_names))
 
+    def _snapshot_dump_commands(
+        self, quoted_snap: str, excluded_names: Iterable[str] = ()
+    ) -> str:
+        """Return shell code that captures exports, functions, and aliases."""
+        if self._shell_flavor == "zsh":
+            return "\n".join(
+                [
+                    _zsh_export_dump_excluding_session_vars(quoted_snap, excluded_names),
+                    f"functions >> {quoted_snap} 2>/dev/null || true",
+                    f"alias -L >> {quoted_snap} 2>/dev/null || true",
+                    f"echo 'setopt aliases 2>/dev/null || true' >> {quoted_snap}",
+                    f"echo 'set +e' >> {quoted_snap}",
+                    f"echo 'set +u' >> {quoted_snap}",
+                ]
+            )
+
+        return "\n".join(
+            [
+                _export_dump_excluding_session_vars(quoted_snap, excluded_names),
+                # Select whole function definitions by name. Filtering
+                # declare output line-by-line corrupts multi-line bodies.
+                f"__hermes_fns=$(declare -F | awk '{{print $3}}' | grep -vE '^_[^_]') || true",
+                f"[ -n \"$__hermes_fns\" ] && declare -f $__hermes_fns "
+                f">> {quoted_snap} 2>/dev/null || true",
+                f"alias -p >> {quoted_snap}",
+                f"echo 'shopt -s expand_aliases' >> {quoted_snap}",
+                f"echo 'set +e' >> {quoted_snap}",
+                f"echo 'set +u' >> {quoted_snap}",
+            ]
+        )
+
     def init_session(self):
         """Capture login shell environment into a snapshot file.
 
@@ -749,26 +811,7 @@ class BaseEnvironment(ABC):
         bootstrap = (
             f"umask 077\n"
             f"__hermes_snap_tmp=$(mktemp {_snap_tmp_template}) || exit 1\n"
-            f"{_export_dump_excluding_session_vars(_snap_tmp, snapshot_excluded)}\n"
-            # Dump function definitions, filtering out private (``_``-prefixed)
-            # helpers — mainly bash-completion internals (``_git``, ``_make``…)
-            # — by NAME, not by line.  A naive ``declare -f | grep -vE '^_[^_]'``
-            # is line-based: it strips the function *header* line but leaves the
-            # orphaned ``{ … }`` body behind, which corrupts the snapshot and
-            # makes every sourced command fail (e.g. exit 127).  Selecting the
-            # wanted names with ``declare -F`` first, then dumping only those
-            # whole definitions, preserves the filter's intent without ever
-            # tearing a function body.  The non-empty guard matters: bare
-            # ``declare -f`` with no name args dumps ALL functions, so an empty
-            # name list (only private funcs present) would otherwise leak the
-            # very functions we meant to drop.
-            f"__hermes_fns=$(declare -F | awk '{{print $3}}' | grep -vE '^_[^_]') || true\n"
-            f"[ -n \"$__hermes_fns\" ] && declare -f $__hermes_fns "
-            f">> {_snap_tmp} 2>/dev/null || true\n"
-            f"alias -p >> {_snap_tmp}\n"
-            f"echo 'shopt -s expand_aliases' >> {_snap_tmp}\n"
-            f"echo 'set +e' >> {_snap_tmp}\n"
-            f"echo 'set +u' >> {_snap_tmp}\n"
+            f"{self._snapshot_dump_commands(_snap_tmp, snapshot_excluded)}\n"
             # Publish atomically only if assembly succeeded; otherwise drop the
             # partial temp rather than leave it to be sourced or orphaned.
             f"mv -f {_snap_tmp} {_quoted_snap} || rm -f {_snap_tmp}\n"
@@ -941,7 +984,7 @@ class BaseEnvironment(ABC):
         if self._snapshot_ready:
             parts.append(
                 f"__hermes_snap_tmp=$(mktemp {_snap_tmp_template}) && "
-                f"{{ {_export_dump_excluding_session_vars(_snap_tmp, passthrough_names)} "
+                f"{{ {self._snapshot_dump_commands(_snap_tmp, passthrough_names)} "
                 f"&& mv -f {_snap_tmp} {_quoted_snap}; }} "
                 f"2>/dev/null || rm -f {_snap_tmp} 2>/dev/null || true"
             )

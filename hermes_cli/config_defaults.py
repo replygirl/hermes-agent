@@ -292,6 +292,7 @@ DEFAULT_CONFIG = {
 
     "terminal": {
         "backend": "local",
+        "shell": "bash",
         "modal_mode": "auto",
         # Remote-backend graceful degradation: when a connection-class
         # infrastructure failure occurs (SSH host unreachable, Docker daemon

@@ -1,5 +1,6 @@
 """Tests for gateway service management helpers."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -762,6 +763,11 @@ class TestGatewaySystemServiceRouting:
         assert "restarting gracefully" in out
         assert "21627" not in out  # must use the mocked budget, not live defaults
         assert "27" in out
+        marker = gateway_cli._planned_restart_notification_path()
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+        assert payload["via_service"] is True
+        assert payload["detached"] is False
+        assert payload["source"] == "cli"
 
 
 
@@ -2034,4 +2040,3 @@ class TestRetryLaunchctlBootstrapUntilRegistered:
         )
         assert ok is False
         assert list_calls["n"] >= 1
-
