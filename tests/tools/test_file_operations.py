@@ -274,6 +274,33 @@ def make_real_subprocess_env(cwd: str, include_stderr: bool = False) -> MagicMoc
     return env
 
 
+class TestShellFileOpsAtomicWrite:
+    def test_atomic_write_isolates_errexit_from_persistent_shell(self, mock_env, tmp_path):
+        """A failed write must not poison the shell used for later commands."""
+        ops = ShellFileOperations(mock_env)
+        result = ops._atomic_write(str(tmp_path / "not-a-dir" / "target.txt"), "hello\n")
+
+        assert result.exit_code == 0
+        script = mock_env.execute.call_args.args[0]
+        assert script.startswith("( set -e; ")
+        assert script.endswith("trap - EXIT )")
+
+        # Run the generated script and a follow-up command in one shell. The
+        # write must still fail, but the follow-up must run after its subshell
+        # exits; otherwise `set -e` leaked into the persistent shell.
+        blocked_parent = tmp_path / "not-a-dir"
+        blocked_parent.write_text("not a directory")
+        completed = subprocess.run(
+            ["bash", "-c", f"{script}; status=$?; printf follow-up; exit $status"],
+            text=True,
+            capture_output=True,
+            input="hello\n",
+        )
+
+        assert completed.returncode != 0
+        assert completed.stdout == "follow-up"
+
+
 class TestShellFileOpsHelpers:
     def test_normalize_read_pagination_clamps_invalid_values(self):
         assert normalize_read_pagination(offset=0, limit=0) == (1, 1)
