@@ -3707,6 +3707,61 @@ def _is_gateway_hidden_reasoning_incomplete_turn(agent_result: dict) -> bool:
     return not final_response or final_response == error_text
 
 
+def _maybe_mark_slack_empty_response_ack(
+    *,
+    source: Any,
+    adapter: Any,
+    event: MessageEvent,
+    agent_result: dict,
+    response: str,
+    platform_config: Optional[PlatformConfig],
+) -> bool:
+    """Mark one successful exhausted-empty Slack turn for reaction-only ack."""
+    if _gateway_platform_value(getattr(source, "platform", None)) != "slack":
+        return False
+    if (
+        agent_result.get("failed")
+        or agent_result.get("partial")
+        or agent_result.get("interrupted")
+    ):
+        return False
+    if int(agent_result.get("api_calls", 0) or 0) <= 0:
+        return False
+
+    turn_exit_reason = str(agent_result.get("turn_exit_reason") or "")
+    is_empty_terminal = response in {"", "(empty)"} or (
+        turn_exit_reason == "empty_response_exhausted"
+        and not agent_result.get("response_transformed")
+    )
+    if not is_empty_terminal:
+        return False
+
+    extra = getattr(platform_config, "extra", None) or {}
+    behavior = str(
+        extra.get("empty_response_behavior", "message") or "message"
+    ).strip().lower()
+    if behavior not in {"reaction", "react"}:
+        return False
+
+    mark_ack = getattr(adapter, "mark_empty_response_ack", None)
+    message_id = _reply_anchor_for_event(event)
+    if not callable(mark_ack) or not message_id:
+        return False
+    reaction = (
+        str(extra.get("empty_response_reaction", "thumbsup") or "thumbsup")
+        .strip()
+        .strip(":")
+        or "thumbsup"
+    )
+    return bool(
+        mark_ack(
+            str(message_id),
+            reaction,
+            team_id=str(getattr(source, "scope_id", "") or ""),
+        )
+    )
+
+
 def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
     """Return True only when a gateway turn really completed successfully.
 
@@ -6192,6 +6247,11 @@ class TurnRunner:
             "completed": ctx.result_holder[0].get("completed") if ctx.result_holder[0] else None,
             "interrupted": ctx.result_holder[0].get("interrupted", False) if ctx.result_holder[0] else False,
             "partial": ctx.result_holder[0].get("partial", False) if ctx.result_holder[0] else False,
+            "turn_exit_reason": (
+                ctx.result_holder[0].get("turn_exit_reason")
+                if ctx.result_holder[0]
+                else None
+            ),
             "error": ctx.result_holder[0].get("error") if ctx.result_holder[0] else None,
             "interrupt_message": ctx.result_holder[0].get("interrupt_message") if ctx.result_holder[0] else None,
             "compression_exhausted": (
@@ -19075,12 +19135,30 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             except Exception:
                 _intentional_silence = False
 
+            _empty_response_reaction_ack = False
+            if not _intentional_silence:
+                _empty_response_adapter = self._adapter_for_source(source)
+                _empty_response_reaction_ack = (
+                    _maybe_mark_slack_empty_response_ack(
+                        source=source,
+                        adapter=_empty_response_adapter,
+                        event=event,
+                        agent_result=agent_result,
+                        response=response,
+                        platform_config=getattr(
+                            _empty_response_adapter, "config", None
+                        ),
+                    )
+                )
+
             # Convert the agent's internal "(empty)" sentinel into a
             # user-friendly message.  "(empty)" means the model failed to
             # produce visible content after exhausting all retries (nudge,
             # prefill, empty-retry, fallback).  Sending the raw sentinel
             # looks like a bug; a short explanation is more helpful.
-            if response == "(empty)" and not _intentional_silence:
+            if _empty_response_reaction_ack:
+                response = ""
+            elif response == "(empty)" and not _intentional_silence:
                 response = (
                     "⚠️ The model returned no response after processing tool "
                     "results. This can happen with some models — try again or "
@@ -19123,7 +19201,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
 
             # Normalize empty responses: surface errors, partial failures, and
             # the case where agent did work but returned no text. Fix for #18765.
-            if not _intentional_silence:
+            if not _empty_response_reaction_ack and not _intentional_silence:
                 response = _normalize_empty_agent_response(
                     agent_result,
                     response,

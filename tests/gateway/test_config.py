@@ -350,6 +350,27 @@ class TestLoadGatewayConfig:
 
         assert os.getenv("SLACK_IGNORED_CHANNELS") == "C0123456789,C0987654321"
 
+    def test_slack_prompt_and_empty_ack_settings_reach_platform_extra(
+        self, tmp_path, monkeypatch
+    ):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "slack:\n"
+            "  strip_bot_mentions: false\n"
+            "  empty_response_behavior: reaction\n"
+            "  empty_response_reaction: no_mouth\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        config = load_gateway_config()
+
+        slack_extra = config.platforms[Platform.SLACK].extra
+        assert slack_extra["strip_bot_mentions"] is False
+        assert slack_extra["empty_response_behavior"] == "reaction"
+        assert slack_extra["empty_response_reaction"] == "no_mouth"
+
 
     def test_typing_status_text_from_nested_platforms_block(self, tmp_path, monkeypatch):
         """``platforms.slack.typing_status_text`` reaches PlatformConfig via

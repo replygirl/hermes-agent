@@ -92,6 +92,7 @@ Navigate to **Features → OAuth & Permissions** in the sidebar. Scroll to **Sco
 | `im:write` | Open and manage DMs |
 | `mpim:history` | Read group direct message (multi-person DM) history |
 | `mpim:read` | View basic group DM info |
+| `reactions:write` | Add processing and acknowledgement reactions |
 | `users:read` | Look up user information |
 | `files:read` | Read and download attached files, including voice notes/audio |
 | `files:write` | Upload files (images, audio, documents) |
@@ -304,6 +305,23 @@ For backward compatibility with older manifests, you can still type
 `/hermes btw run the tests` — Hermes routes it the same way as `/btw
 run the tests`. Free-form questions also work: `/hermes what's the
 weather?` is treated as a regular message.
+
+### Profile-specific native slash prefixes
+
+When several Hermes profiles install separate Slack apps in one workspace,
+give each app its own native slash namespace:
+
+```yaml
+platforms:
+  slack:
+    extra:
+      slash_prefix: imogenie
+```
+
+The adapter then accepts `/imogenie help` as the catch-all form and
+`/imogenie-help` as an alias for `/help`, while existing unprefixed commands
+continue to work. Add the prefixed command names to that Slack app's manifest;
+Slack only forwards slash commands declared for the app.
 
 ### Using commands inside threads (the `!cmd` prefix)
 
@@ -666,6 +684,20 @@ The gating options compose — each answers a different question:
 
 Rules of thumb: `strict_mention` is the broadest hammer; `thread_require_mention` quiets busy threads without touching top-level gating; `require_mention_channels` re-tightens individual channels on an otherwise free-response bot; `ignore_other_user_mentions` only skips messages explicitly addressed to another person. 1:1 DMs always respond and are unaffected by all of these.
 
+#### Preserving bot mention tokens
+
+Hermes strips its own `<@U...>` routing token from model-visible text by
+default. Multi-profile threads can preserve it in both the current message and
+hydrated thread context so the model can tell which bot was addressed:
+
+```yaml
+slack:
+  strip_bot_mentions: false
+```
+
+This changes only model-visible text. Mention routing and command recognition
+still use the original Slack payload.
+
 ### Accepting messages from other bots (`allow_bots`)
 
 By default Hermes ignores every message authored by another Slack bot or app (including Workflow Builder posts). For multi-agent workspaces — several Hermes instances or peer bots collaborating in one channel — opt in with `allow_bots`:
@@ -736,6 +768,23 @@ Behavior:
 - Independent of this opt-in, every human reaction fires the
   `reaction:added`/`reaction:removed` [gateway hooks](../features/hooks.md#available-events)
   for observers that don't need agent turns.
+
+### Empty-response acknowledgements
+
+A successful Slack turn that exhausts its response attempts without producing
+visible content normally posts a warning. To acknowledge that turn quietly on
+the triggering message instead:
+
+```yaml
+slack:
+  empty_response_behavior: reaction
+  empty_response_reaction: no_mouth
+```
+
+Reaction mode requires the generated manifest's `reactions:write` scope and
+normal Slack reactions to be enabled. Failed, partial, interrupted, and
+zero-API-call turns still surface their existing diagnostics; explicit
+`NO_REPLY`/`[SILENT]` turns retain the intentional-silence behavior.
 
 ### Peer-Agent Smoke Check
 

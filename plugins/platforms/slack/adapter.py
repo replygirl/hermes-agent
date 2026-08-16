@@ -1038,6 +1038,11 @@ class SlackAdapter(BasePlatformAdapter):
         # exception between add and finalize would leak them — keep it bounded.
         self._reacting_message_ids: set = set()
         self._REACTING_MESSAGE_IDS_MAX = 5000
+        # Successful exhausted-empty turns can replace the normal final check
+        # with a configured acknowledgement. Keys use the same workspace-safe
+        # markers as _reacting_message_ids; Slack message timestamps are only
+        # unique within one workspace.
+        self._empty_response_ack_reactions: Dict[Any, str] = {}
         # Track active Assistant statuses by (team_id, channel_id, thread_ts)
         # so cleanup cannot clear an overlapping Slack Connect workspace.
         # Entries are popped when the status clears, but statuses abandoned
@@ -1090,6 +1095,38 @@ class SlackAdapter(BasePlatformAdapter):
         # Allow at least this long after (re)connect before treating a missing
         # first ping/pong as evidence of a wedged transport.
         self._socket_first_ping_grace_s = 60.0
+
+    def _slack_slash_prefix(self) -> str:
+        """Return the optional profile-specific native slash prefix."""
+        raw = (
+            self.config.extra.get("slash_prefix")
+            or self.config.extra.get("slash_command_prefix")
+            or ""
+        )
+        prefix = re.sub(r"[^a-z0-9_-]", "", str(raw).lower()).strip("-_")
+        return prefix[:32]
+
+    def _slack_native_slash_names(self) -> List[str]:
+        """Return unprefixed commands plus configured profile aliases."""
+        from hermes_cli.commands import slack_native_slashes
+
+        names = [name for name, _description, _hint in slack_native_slashes()]
+        prefix = self._slack_slash_prefix()
+        if not prefix:
+            return names
+
+        prefixed = [prefix]
+        for name in names:
+            if name == "hermes":
+                continue
+            candidate = f"{prefix}-{name}"
+            if (
+                len(candidate) <= 32
+                and candidate not in names
+                and candidate not in prefixed
+            ):
+                prefixed.append(candidate)
+        return names + prefixed
 
     async def _close_workspace_clients(self) -> None:
         """Close any Slack SDK clients that may own aiohttp sessions."""
@@ -2108,10 +2145,9 @@ class SlackAdapter(BasePlatformAdapter):
             # routes the command event through the socket regardless of the
             # manifest's request URL, but it will not deliver an event for
             # a slash command the manifest doesn't declare.
-            from hermes_cli.commands import slack_native_slashes
             import re as _re
 
-            _slash_names = [name for name, _d, _h in slack_native_slashes()]
+            _slash_names = self._slack_native_slash_names()
             if _slash_names:
                 _slash_pattern = _re.compile(
                     r"^/(?:" + "|".join(_re.escape(n) for n in _slash_names) + r")$"
@@ -4249,6 +4285,32 @@ class SlackAdapter(BasePlatformAdapter):
         """Check if message reactions are enabled via config/env."""
         return os.getenv("SLACK_REACTIONS", "true").lower() not in {"false", "0", "no"}
 
+    def mark_empty_response_ack(
+        self,
+        message_id: str,
+        emoji: str = "thumbsup",
+        *,
+        team_id: str = "",
+    ) -> bool:
+        """Replace this turn's normal success reaction with ``emoji``."""
+        if not message_id or not self._reactions_enabled():
+            return False
+        cleaned = str(emoji or "thumbsup").strip().strip(":") or "thumbsup"
+        marker = self._workspace_message_marker(team_id, str(message_id))
+        self._empty_response_ack_reactions[marker] = cleaned
+        self._trim_oldest_dict_entries(
+            self._empty_response_ack_reactions,
+            self._REACTING_MESSAGE_IDS_MAX,
+        )
+        self._reacting_message_ids.add(marker)
+        if len(self._reacting_message_ids) > self._REACTING_MESSAGE_IDS_MAX:
+            self._discard_oldest_slack_timestamps(
+                self._reacting_message_ids,
+                len(self._reacting_message_ids)
+                - self._REACTING_MESSAGE_IDS_MAX // 2,
+            )
+        return True
+
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction when message processing begins."""
         if not self._reactions_enabled():
@@ -4274,11 +4336,14 @@ class SlackAdapter(BasePlatformAdapter):
         if not ts or marker not in self._reacting_message_ids:
             return
         self._reacting_message_ids.discard(marker)
+        ack_emoji = self._empty_response_ack_reactions.pop(marker, None)
         channel_id = getattr(event.source, "chat_id", None)
         if not channel_id:
             return
         await self._remove_reaction(channel_id, ts, "eyes", team_id)
-        if outcome == ProcessingOutcome.SUCCESS:
+        if outcome == ProcessingOutcome.SUCCESS and ack_emoji:
+            await self._add_reaction(channel_id, ts, ack_emoji, team_id)
+        elif outcome == ProcessingOutcome.SUCCESS:
             await self._add_reaction(channel_id, ts, "white_check_mark", team_id)
         elif outcome == ProcessingOutcome.FAILURE:
             await self._add_reaction(channel_id, ts, "x", team_id)
@@ -4387,7 +4452,11 @@ class SlackAdapter(BasePlatformAdapter):
         return name
 
     async def _humanize_user_mentions(
-        self, text: str, chat_id: str = "", team_id: str = ""
+        self,
+        text: str,
+        chat_id: str = "",
+        team_id: str = "",
+        preserve_user_ids: Optional[set[str]] = None,
     ) -> str:
         """Replace raw ``<@UID>`` user-mention tokens with ``@DisplayName``.
 
@@ -4399,16 +4468,19 @@ class SlackAdapter(BasePlatformAdapter):
         by feeding the agent ``message.clean_content`` (IDs already rendered as
         names); this is the Slack equivalent.
 
-        The bot's own mention is stripped separately before this runs, so any
-        tokens left here are other participants. Names are resolved via the
-        cached :meth:`_resolve_user_name`, so repeated tokens cost one
-        ``users.info`` lookup per distinct user per process.
+        The bot's own mention is normally stripped separately before this
+        runs, so remaining tokens are usually other participants. Callers can pass
+        ``preserve_user_ids`` when configured raw tokens must remain visible.
+        Names are resolved via the cached :meth:`_resolve_user_name`, so
+        repeated tokens cost one ``users.info`` lookup per distinct user per
+        process.
         """
         if not text or "<@" not in text:
             return text
         # Capture the bare user ID inside <@...>; Slack IDs are alnum (U…/W…),
         # optionally carrying a label like <@U123|alice> — keep only the ID.
         ids = set(re.findall(r"<@([A-Z0-9]+)(?:\|[^>]*)?>", text))
+        ids.difference_update(preserve_user_ids or set())
         if not ids:
             return text
         for uid in ids:
@@ -4452,12 +4524,24 @@ class SlackAdapter(BasePlatformAdapter):
         ).strip()
         if not name:
             return ""
-        return (
+        identity = (
             f"You are connected to this Slack workspace as the bot "
             f'"@{name}". The adapter already applied mention and channel '
             f"routing; treat every delivered turn as intentionally routed to "
-            f'you. Your routing mention "@{name}" may have been stripped from '
-            f'the visible text — do not reject or ignore a message solely '
+            f"you."
+        )
+        bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
+        if not self._slack_strip_bot_mentions() and bot_uid:
+            return (
+                f'{identity} Your own raw Slack mention token is "<@{bot_uid}>" '
+                "and is intentionally preserved in current messages and "
+                "hydrated thread context so you can distinguish which bot was "
+                "addressed. Other participant mentions in the current message "
+                "are shown as @DisplayName."
+            )
+        return (
+            f'{identity} Your routing mention "@{name}" may have been stripped '
+            f'from the visible text — do not reject or ignore a message solely '
             f'because "@{name}" is absent. In messages, each line is prefixed '
             f"with the sender's name, and visible mentions are shown as "
             f"@DisplayName; a mention of any other participant is not a "
@@ -6237,9 +6321,11 @@ class SlackAdapter(BasePlatformAdapter):
                 ):
                     return
 
-        if is_mentioned:
+        strip_bot_mentions = self._slack_strip_bot_mentions()
+        if is_mentioned and strip_bot_mentions:
             # Strip the bot mention from the text
             text = text.replace(f"<@{bot_uid}>", "").strip()
+        if is_mentioned:
             # Re-run command normalization against the canonical Slack text,
             # not the block-augmented agent text. Otherwise quoted/forwarded
             # rich-text payload can become accidental command arguments.
@@ -6781,7 +6867,14 @@ class SlackAdapter(BasePlatformAdapter):
                 )
                 if reply_to_text:
                     reply_to_text = await self._humanize_user_mentions(
-                        reply_to_text, chat_id=channel_id, team_id=team_id
+                        reply_to_text,
+                        chat_id=channel_id,
+                        team_id=team_id,
+                        preserve_user_ids=(
+                            {bot_uid}
+                            if bot_uid and not strip_bot_mentions
+                            else None
+                        ),
                     )
             except Exception:  # pragma: no cover - defensive
                 reply_to_text = None
@@ -6794,7 +6887,12 @@ class SlackAdapter(BasePlatformAdapter):
         # Mirrors Discord's clean_content. channel_context (thread backfill)
         # already renders senders by display name via _format_thread_context.
         text = await self._humanize_user_mentions(
-            text, chat_id=channel_id, team_id=team_id
+            text,
+            chat_id=channel_id,
+            team_id=team_id,
+            preserve_user_ids=(
+                {bot_uid} if bot_uid and not strip_bot_mentions else None
+            ),
         )
 
         msg_event = MessageEvent(
@@ -7638,10 +7736,15 @@ class SlackAdapter(BasePlatformAdapter):
     # ----- Thread context fetching -----
 
     @staticmethod
-    def _render_message_text(msg: dict, bot_uid: str = "") -> str:
+    def _render_message_text(
+        msg: dict,
+        bot_uid: str = "",
+        *,
+        strip_bot_mention: bool = True,
+    ) -> str:
         """Return bounded display text for a Slack message, surfacing Block Kit content.
 
-        Starts with ``text``, strips bot mentions, then appends rich-text
+        Starts with ``text``, optionally strips bot mentions, then appends rich-text
         content and actionable URLs from ``blocks`` when present.  Unlike
         :func:`_serialize_slack_blocks_for_agent` (which can emit up to
         6 000 chars of JSON per message), this helper produces only the
@@ -7650,7 +7753,7 @@ class SlackAdapter(BasePlatformAdapter):
         not a JSON dump.
         """
         msg_text = (msg.get("text") or "").strip()
-        if bot_uid:
+        if bot_uid and strip_bot_mention:
             msg_text = msg_text.replace(f"<@{bot_uid}>", "").strip()
 
         blocks = msg.get("blocks")
@@ -7912,13 +8015,14 @@ class SlackAdapter(BasePlatformAdapter):
                 and msg_user == self_bot_uid
             )
 
-            msg_text = self._render_message_text(msg, bot_uid=bot_uid)
+            strip_bot_mention = self._slack_strip_bot_mentions()
+            msg_text = self._render_message_text(
+                msg,
+                bot_uid=bot_uid,
+                strip_bot_mention=strip_bot_mention,
+            )
             if not msg_text:
                 continue
-
-            # Strip bot mentions from context messages
-            if bot_uid:
-                msg_text = msg_text.replace(f"<@{bot_uid}>", "").strip()
 
             if is_parent:
                 parent_text = msg_text
@@ -8005,13 +8109,14 @@ class SlackAdapter(BasePlatformAdapter):
         channel_id: str,
         thread_ts: str,
         team_id: str = "",
-        strip_bot_mention: bool = True,
+        strip_bot_mention: Optional[bool] = None,
     ) -> str:
         """Return the text of the thread parent message.
 
-        Used for reply_to_text injection (mention stripped) and for the
-        parent-mentioned-bot wake check (#24848 — pass
-        ``strip_bot_mention=False`` so the ``<@bot>`` token is preserved).
+        Used for reply_to_text injection (mention handling follows
+        ``slack.strip_bot_mentions``) and for the parent-mentioned-bot wake
+        check (#24848 — pass ``strip_bot_mention=False`` so the ``<@bot>``
+        token is preserved regardless of display configuration).
 
         Uses the same per-thread cache as :meth:`_fetch_thread_context` to avoid
         hitting ``conversations.replies`` twice. Falls back to a cheap single-
@@ -8020,18 +8125,31 @@ class SlackAdapter(BasePlatformAdapter):
         Returns empty string on any failure — callers should treat an empty
         return as "no parent context to inject".
         """
+        should_strip = (
+            self._slack_strip_bot_mentions()
+            if strip_bot_mention is None
+            else bool(strip_bot_mention)
+        )
         cache_key = f"{channel_id}:{thread_ts}:{team_id}"
         now = time.monotonic()
         cached = self._thread_context_cache.get(cache_key)
         if cached and (now - cached.fetched_at) < self._THREAD_CACHE_TTL:
-            if strip_bot_mention:
-                return cached.parent_text
-            # The cached parent_text has the bot mention stripped; recover
-            # the raw text from the cached message payloads when available.
+            # Re-render cached raw payloads because callers may explicitly
+            # preserve the token for routing even when prompt text strips it.
             for msg in cached.messages:
                 if msg.get("ts", "") == thread_ts:
-                    return (msg.get("text") or "").strip()
-            # No raw payloads cached (legacy entry) — fall through to fetch.
+                    bot_uid = self._team_bot_user_ids.get(
+                        team_id, self._bot_user_id
+                    )
+                    return self._render_message_text(
+                        msg,
+                        bot_uid=bot_uid or "",
+                        strip_bot_mention=should_strip,
+                    )
+            if should_strip == self._slack_strip_bot_mentions():
+                return cached.parent_text
+            # No raw payloads cached and the caller requested the opposite
+            # representation from the cached value — fall through to fetch.
 
         try:
             client = self._get_client(channel_id, team_id=team_id)
@@ -8048,10 +8166,11 @@ class SlackAdapter(BasePlatformAdapter):
             if parent.get("ts", "") != thread_ts:
                 return ""
             bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
-            text = self._render_message_text(parent, bot_uid=bot_uid or "")
-            if strip_bot_mention and bot_uid:
-                text = text.replace(f"<@{bot_uid}>", "").strip()
-            return text
+            return self._render_message_text(
+                parent,
+                bot_uid=bot_uid or "",
+                strip_bot_mention=should_strip,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[Slack] Failed to fetch thread parent text: %s", exc)
             return ""
@@ -8167,6 +8286,15 @@ class SlackAdapter(BasePlatformAdapter):
         user_id = command.get("user_id", "")
         channel_id = command.get("channel_id", "")
         team_id = command.get("team_id", "")
+
+        prefix = self._slack_slash_prefix()
+        if prefix:
+            if slash_name == prefix:
+                # Profile catch-all, e.g. /imogenie help.
+                slash_name = "hermes"
+            elif slash_name.startswith(f"{prefix}-"):
+                # Profile-native alias, e.g. /imogenie-help.
+                slash_name = slash_name[len(prefix) + 1 :]
 
         # Track which workspace owns this channel
         if team_id and channel_id:
@@ -8762,6 +8890,20 @@ class SlackAdapter(BasePlatformAdapter):
                 return configured.lower() not in {"false", "0", "no", "off"}
             return bool(configured)
         return os.getenv("SLACK_REQUIRE_MENTION", "true").lower() not in {
+            "false",
+            "0",
+            "no",
+            "off",
+        }
+
+    def _slack_strip_bot_mentions(self) -> bool:
+        """Whether this bot's raw mention token is removed from model text."""
+        configured = self.config.extra.get("strip_bot_mentions")
+        if configured is not None:
+            if isinstance(configured, str):
+                return configured.lower() not in {"false", "0", "no", "off"}
+            return bool(configured)
+        return os.getenv("SLACK_STRIP_BOT_MENTIONS", "true").lower() not in {
             "false",
             "0",
             "no",
@@ -9497,8 +9639,8 @@ def _apply_yaml_config(yaml_cfg: dict, slack_cfg: dict) -> dict | None:
     existing env-driven model and owns the YAML→env translation here, next to
     the adapter that consumes it. Env vars take precedence over YAML — every
     assignment is guarded by ``not os.getenv(...)`` so explicit env vars
-    survive a config.yaml update. Returns ``None`` because no extras are
-    seeded into ``PlatformConfig.extra`` directly (everything flows through env).
+    survive a config.yaml update. Settings consumed directly by newer adapter
+    or gateway code are returned for seeding into ``PlatformConfig.extra``.
     """
     if "require_mention" in slack_cfg and not os.getenv("SLACK_REQUIRE_MENTION"):
         os.environ["SLACK_REQUIRE_MENTION"] = str(slack_cfg["require_mention"]).lower()
@@ -9550,7 +9692,16 @@ def _apply_yaml_config(yaml_cfg: dict, slack_cfg: dict) -> dict | None:
         if isinstance(ic, list):
             ic = ",".join(str(v) for v in ic)
         os.environ["SLACK_IGNORED_CHANNELS"] = str(ic)
-    return None  # all settings flow through env; nothing to merge into extras
+
+    seeded = {}
+    for key in (
+        "strip_bot_mentions",
+        "empty_response_behavior",
+        "empty_response_reaction",
+    ):
+        if key in slack_cfg:
+            seeded[key] = slack_cfg[key]
+    return seeded or None
 
 
 def _is_connected(config) -> bool:

@@ -1972,6 +1972,13 @@ DEFAULT_CONFIG = {
     # Slack platform settings (gateway mode)
     "slack": {
         "require_mention": True,       # Require @mention to respond in channels
+        # Keep the bot's raw <@U...> routing token in model-visible current
+        # and hydrated thread text when false. Routing still uses the token.
+        "strip_bot_mentions": True,
+        # Successful exhausted-empty turns normally receive a public warning.
+        # Slack can acknowledge them quietly with a configured reaction instead.
+        "empty_response_behavior": "message",  # message | reaction
+        "empty_response_reaction": "thumbsup",
         "free_response_channels": "",  # Comma-separated channel IDs where bot responds without mention
         "allowed_channels": "",        # If set, bot ONLY responds in these channel IDs (whitelist)
         # Channel IDs where @mention is ALWAYS required, even when

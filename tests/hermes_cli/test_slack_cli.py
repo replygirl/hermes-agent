@@ -152,4 +152,9 @@ class TestSlackFullManifest:
         for event in ("message.im", "message.channels", "message.groups", "app_mention"):
             assert event in bot_events
 
+    def test_reaction_write_scope_is_included(self):
+        manifest = _build_full_manifest("Hermes", "Your Hermes agent on Slack")
+
+        bot_scopes = manifest["oauth_config"]["scopes"]["bot"]
+        assert "reactions:write" in bot_scopes
 

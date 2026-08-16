@@ -1062,6 +1062,9 @@ platform_toolsets:
 #           - my_plugin_command
 #   slack:
 #     extra:
+#       # Optional per-profile namespace for native Slack commands. With
+#       # "imogenie", accept /imogenie and /imogenie-help alongside /help.
+#       slash_prefix: ""
 #       # Render live tool calls as Slack-native plan/task cards. This explicit
 #       # opt-in works even though Slack text tool_progress defaults to off.
 #       native_task_cards: false
@@ -1070,6 +1073,18 @@ platform_toolsets:
 #       # Route scripts default to a 30 second timeout. Scripts must live under
 #       # the active profile's scripts directory and receive webhook JSON on stdin.
 #       script_timeout_seconds: 30
+#
+# Slack-specific settings (config.yaml top-level):
+#
+# slack:
+#   # Remove this bot's own raw <@U...> routing token from current prompt text
+#   # and hydrated thread context. Set false when several bot profiles share a
+#   # thread and the model needs to distinguish which bot was addressed.
+#   strip_bot_mentions: true
+#   # Successful turns exhausted without visible content normally post a
+#   # warning. Reaction mode acknowledges the triggering message quietly.
+#   empty_response_behavior: message  # message | reaction
+#   empty_response_reaction: thumbsup # Slack emoji name, without colons
 #
 # Discord-specific settings (config.yaml top-level, not under platforms:):
 #
