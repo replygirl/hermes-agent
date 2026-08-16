@@ -139,6 +139,12 @@ def _import_elevenlabs():
     return ElevenLabs
 
 
+def _import_elevenlabs_voice_settings():
+    """Lazy import the ElevenLabs voice-settings model."""
+    from elevenlabs import VoiceSettings
+    return VoiceSettings
+
+
 def _elevenlabs_environment_kwargs(el_config: Dict[str, Any]) -> Dict[str, Any]:
     """Build ElevenLabs client kwargs honoring config base_url/wss_url.
 
@@ -1764,6 +1770,11 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: Dict[str, Any]
     el_config = tts_config.get("elevenlabs") or {}
     voice_id = el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID)
     model_id = el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID)
+    speed = el_config.get("speed", tts_config.get("speed", 1.0))
+    speed = float(speed)
+    # ElevenLabs accepts speeds from 0.7 to 1.2; clamp misconfigured values
+    # so generation does not fail with an avoidable API validation error.
+    speed = max(0.7, min(1.2, speed))
 
     # Determine output format based on file extension
     if output_path.endswith(".ogg"):
@@ -1772,12 +1783,14 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: Dict[str, Any]
         output_format = "mp3_44100_128"
 
     ElevenLabs = _import_elevenlabs()
+    VoiceSettings = _import_elevenlabs_voice_settings()
     client = ElevenLabs(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
     audio_generator = client.text_to_speech.convert(
         text=text,
         voice_id=voice_id,
         model_id=model_id,
         output_format=output_format,
+        voice_settings=VoiceSettings(speed=speed),
     )
 
     # audio_generator yields chunks -- write them all

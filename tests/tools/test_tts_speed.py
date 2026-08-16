@@ -1,6 +1,7 @@
 """Tests for TTS speed configuration across providers."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 def clean_env(monkeypatch):
     for key in (
         "OPENAI_API_KEY",
+        "ELEVENLABS_API_KEY",
         "MINIMAX_API_KEY",
         "MINIMAX_GROUP_ID",
         "HERMES_SESSION_PLATFORM",
@@ -78,6 +80,54 @@ class TestOpenaiTtsSpeed:
         create = self._run({"speed": 10.0}, tmp_path, monkeypatch)
         kwargs = create.call_args[1]
         assert kwargs["speed"] == 4.0
+
+
+# ---------------------------------------------------------------------------
+# ElevenLabs TTS speed
+# ---------------------------------------------------------------------------
+
+class TestElevenlabsTtsSpeed:
+    def _run(self, tts_config, tmp_path, monkeypatch):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        mock_client = MagicMock()
+        mock_client.text_to_speech.convert.return_value = iter([b"audio"])
+        mock_client_cls = MagicMock(return_value=mock_client)
+        voice_settings_cls = MagicMock(
+            side_effect=lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+
+        with patch("tools.tts_tool._import_elevenlabs", return_value=mock_client_cls), \
+             patch("tools.tts_tool._import_elevenlabs_voice_settings",
+                   return_value=voice_settings_cls):
+            from tools.tts_tool import _generate_elevenlabs
+            _generate_elevenlabs("Hello", str(tmp_path / "out.mp3"), tts_config)
+        return mock_client.text_to_speech.convert, voice_settings_cls
+
+    def test_provider_speed_overrides_global(self, tmp_path, monkeypatch):
+        convert, voice_settings_cls = self._run(
+            {"speed": 1.1, "elevenlabs": {"speed": 0.8}}, tmp_path, monkeypatch
+        )
+
+        voice_settings_cls.assert_called_once_with(speed=0.8)
+        assert convert.call_args.kwargs["voice_settings"].speed == 0.8
+
+    def test_global_speed_is_used_as_fallback(self, tmp_path, monkeypatch):
+        convert, voice_settings_cls = self._run(
+            {"speed": 1.1, "elevenlabs": {}}, tmp_path, monkeypatch
+        )
+
+        voice_settings_cls.assert_called_once_with(speed=1.1)
+        assert convert.call_args.kwargs["voice_settings"].speed == 1.1
+
+    @pytest.mark.parametrize("configured, expected", [(0.1, 0.7), (2.0, 1.2)])
+    def test_speed_is_clamped_to_elevenlabs_range(
+        self, configured, expected, tmp_path, monkeypatch
+    ):
+        _, voice_settings_cls = self._run(
+            {"elevenlabs": {"speed": configured}}, tmp_path, monkeypatch
+        )
+
+        voice_settings_cls.assert_called_once_with(speed=expected)
 
 
 # ---------------------------------------------------------------------------
