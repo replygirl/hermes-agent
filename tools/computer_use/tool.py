@@ -104,13 +104,9 @@ _DESTRUCTIVE_ACTIONS = frozenset({
 def _computer_use_control_marker_path() -> Path:
     """Return the profile-shared marker managed by Hermes Menu.
 
-    The explicit override is an internal/test seam. The normal path uses the
-    default Hermes root so disabling control applies to every profile.
+    The default Hermes root is deliberate: disabling control applies to every
+    profile, and production environment variables cannot redirect the guard.
     """
-    override = os.environ.get("HERMES_COMPUTER_USE_CONTROL_PATH", "").strip()
-    if override:
-        return Path(override).expanduser()
-
     from hermes_constants import get_default_hermes_root
 
     return get_default_hermes_root() / "runtime" / "computer-use.disabled"
@@ -650,6 +646,15 @@ def _summarize_action(action: str, args: Dict[str, Any]) -> str:
 
 
 def _dispatch(backend: ComputerUseBackend, action: str, args: Dict[str, Any]) -> Any:
+    # Re-check at the backend invocation boundary.  This closes the approval /
+    # backend-start window; the marker remains a live stop for every future
+    # action, while an operation already handed to the OS cannot be recalled.
+    if action in _DESTRUCTIVE_ACTIONS or args.get("bring_to_front") or (
+        action == "focus_app" and args.get("raise_window")
+    ):
+        if not _computer_use_control_allowed():
+            return _computer_use_control_error(action)
+
     capture_after = bool(args.get("capture_after"))
 
     if action == "capture":

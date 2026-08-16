@@ -24,7 +24,11 @@ def _reset_backend():
 def _disabled_marker(tmp_path, monkeypatch):
     marker = tmp_path / "computer-use.disabled"
     marker.touch()
-    monkeypatch.setenv("HERMES_COMPUTER_USE_CONTROL_PATH", str(marker))
+    from tools.computer_use import tool as computer_use_tool
+
+    monkeypatch.setattr(
+        computer_use_tool, "_computer_use_control_marker_path", lambda: marker
+    )
     return marker
 
 
@@ -104,9 +108,12 @@ def test_marker_check_fails_closed_on_filesystem_error(monkeypatch):
 
 def test_disabling_during_action_approval_blocks_before_backend_start(tmp_path, monkeypatch):
     marker_path = tmp_path / "computer-use.disabled"
-    monkeypatch.setenv("HERMES_COMPUTER_USE_CONTROL_PATH", str(marker_path))
 
     from tools.computer_use import tool as computer_use_tool
+
+    monkeypatch.setattr(
+        computer_use_tool, "_computer_use_control_marker_path", lambda: marker_path
+    )
 
     def approve_after_disabling(action, args, summary):
         marker_path.touch()
@@ -121,6 +128,36 @@ def test_disabling_during_action_approval_blocks_before_backend_start(tmp_path, 
     assert result["error"] == "cursor control is disabled by the user"
     assert result["hint"] == "Enable ‘Allow Cursor Control’ in Hermes Menu to resume."
     assert computer_use_tool._backend is None
+
+
+def test_final_dispatch_boundary_rechecks_the_marker(monkeypatch):
+    from tools.computer_use import tool as computer_use_tool
+
+    allowed = iter((True, True, False))
+    monkeypatch.setattr(
+        computer_use_tool, "_computer_use_control_allowed", lambda: next(allowed)
+    )
+
+    calls = []
+
+    class Backend:
+        def click(self, **kwargs):
+            calls.append(kwargs)
+            return {"ok": True}
+
+    monkeypatch.setattr(computer_use_tool, "_get_backend", lambda **kwargs: Backend())
+    computer_use_tool.set_approval_callback(
+        lambda action, args, summary: "approve_once"
+    )
+
+    result = json.loads(
+        computer_use_tool.handle_computer_use(
+            {"action": "click", "coordinate": [10, 20]}
+        )
+    )
+
+    assert result["error"] == "cursor control is disabled by the user"
+    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -145,9 +182,12 @@ def test_disabling_during_focus_approval_blocks_before_backend_start(
     args, approval_route, tmp_path, monkeypatch,
 ):
     marker_path = tmp_path / "computer-use.disabled"
-    monkeypatch.setenv("HERMES_COMPUTER_USE_CONTROL_PATH", str(marker_path))
 
     from tools.computer_use import tool as computer_use_tool
+
+    monkeypatch.setattr(
+        computer_use_tool, "_computer_use_control_marker_path", lambda: marker_path
+    )
 
     seen = []
 
@@ -169,7 +209,6 @@ def test_default_control_marker_is_profile_shared(monkeypatch, tmp_path):
     root = tmp_path / ".hermes"
     profile_home = root / "profiles" / "aligned"
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
-    monkeypatch.delenv("HERMES_COMPUTER_USE_CONTROL_PATH", raising=False)
 
     from tools.computer_use.tool import _computer_use_control_marker_path
 
