@@ -2068,6 +2068,31 @@ class TestMessageRouting:
 
         adapter.handle_message.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_resolved_plain_bot_user_is_preserved_on_session_source(self, adapter):
+        adapter.config.extra["allow_bots"] = "mentions"
+        adapter._app.client.users_info = AsyncMock(
+            return_value={
+                "user": {
+                    "is_bot": True,
+                    "profile": {"display_name": "Peer Agent"},
+                }
+            }
+        )
+        event = {
+            "text": "<@U_BOT> check the review",
+            "user": "U_PEER_BOT",
+            "channel": "C123",
+            "channel_type": "channel",
+            "team": "T123",
+            "ts": "123.789",
+        }
+
+        await adapter._handle_slack_message(event)
+
+        adapter.handle_message.assert_called_once()
+        msg_event = adapter.handle_message.call_args.args[0]
+        assert msg_event.source.is_bot is True
 
     @pytest.mark.asyncio
     async def test_message_edit_with_new_mention_processed(self, adapter):

@@ -6807,6 +6807,13 @@ class SlackAdapter(BasePlatformAdapter):
         user_name = await self._resolve_user_name(
             user_id, chat_id=channel_id, team_id=team_id
         )
+        resolved_sender_is_bot = bool(event.get("bot_id")) or (
+            event.get("subtype") == "bot_message"
+        )
+        if user_id:
+            resolved_sender_is_bot = resolved_sender_is_bot or bool(
+                self._user_is_bot_cache.get((str(team_id or ""), str(user_id)), False)
+            )
 
         # Resolve channel display name (cached after first lookup) so logs
         # and agent context show #channel / peer names instead of raw IDs.
@@ -6832,11 +6839,9 @@ class SlackAdapter(BasePlatformAdapter):
             user_name=user_name,
             thread_id=thread_ts,
             scope_id=str(team_id) if team_id else None,
-            # Slack Workflow Builder / app posts arrive as
-            # subtype=bot_message with user=None; flag them so the
-            # gateway SLACK_ALLOW_BOTS bypass can authorize them
-            # (they carry no user_id to match against the allowlist).
-            is_bot=bool(event.get("bot_id")) or event.get("subtype") == "bot_message",
+            # Preserve resolved bot identity even when Slack delivered a plain
+            # user-shaped event without bot_id/subtype markers.
+            is_bot=resolved_sender_is_bot,
         )
 
         # Per-channel ephemeral prompt
